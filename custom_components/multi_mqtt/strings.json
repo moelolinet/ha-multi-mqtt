@@ -1,0 +1,235 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "This broker is already configured as a hub (same host, port and client id).",
+      "reconfigure_successful": "The hub configuration was updated.",
+      "reauth_successful": "Re-authentication successful. The hub is connected again."
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the broker. Check the host, port and the network.",
+      "connection_refused": "The broker refused the connection. Is it listening on this port?",
+      "timeout": "Connecting to the broker timed out.",
+      "invalid_ca_certificate": "The CA certificate is not valid PEM data.",
+      "invalid_client_certificate": "The client certificate or private key is not valid PEM data.",
+      "client_certificate_pair_required": "A client certificate and its private key must be provided together.",
+      "auth": "Authentication failed. Check the username and password.",
+      "tls_error": "The TLS handshake failed. Check the certificates and the TLS settings.",
+      "unknown": "The broker refused the connection for an unknown reason.",
+      "disconnect": "The connection to the broker was closed unexpectedly.",
+      "required_field": "Enter the host of the broker before the connection is tested."
+    },
+    "step": {
+      "broker": {
+        "title": "Connect to an MQTT broker",
+        "description": "One hub connects to exactly one broker. Hubs are fully independent of each other.",
+        "data": {
+          "name": "Hub name",
+          "host": "Host",
+          "port": "Port",
+          "transport": "Transport",
+          "protocol": "Protocol version",
+          "ws_path": "WebSocket path",
+          "ws_headers": "WebSocket headers (JSON object)"
+        },
+        "data_description": {
+          "name": "Friendly name of this hub, used for the device name and as entity prefix.",
+          "host": "Hostname or IP address of the MQTT broker, for example broker.example.com.",
+          "port": "1883 for plain TCP, 8883 for TLS, 8083/8084 for WebSockets.",
+          "transport": "WebSockets uses the MQTT binary protocol over ws:// or wss://.",
+          "protocol": "3.1, 3.1.1 or 5.",
+          "ws_path": "Path of the MQTT endpoint, for example /mqtt. Only used with the WebSocket transport.",
+          "ws_headers": "Extra HTTP headers sent during the WebSocket handshake as a JSON object."
+        }
+      },
+      "credentials": {
+        "title": "Credentials",
+        "description": "Leave the fields empty when the broker allows anonymous access.",
+        "data": {
+          "username": "Username",
+          "password": "Password",
+          "client_id": "Client id"
+        },
+        "data_description": {
+          "username": "Optional username for broker authentication.",
+          "password": "Optional password for broker authentication. Stored in the config entry.",
+          "client_id": "Client id sent to the broker. Leave empty to generate a unique one."
+        }
+      },
+      "tls": {
+        "title": "TLS",
+        "description": "Paste PEM certificate content directly, or leave the fields empty to use the system trust store (when a tls:// style port or a CA is configured).",
+        "data": {
+          "ca_cert": "CA certificate (PEM)",
+          "client_cert": "Client certificate (PEM)",
+          "client_key": "Client private key (PEM)",
+          "tls_insecure": "Skip certificate validation",
+          "tls_version": "TLS version"
+        },
+        "data_description": {
+          "ca_cert": "Root certificates used to verify the broker. Empty means the operating system trust store.",
+          "client_cert": "Certificate for mutual TLS authentication. Requires the private key below.",
+          "client_key": "Private key for the client certificate above.",
+          "tls_insecure": "Do not verify the broker certificate against the CA. Convenient for self-signed certificates, but weaker security.",
+          "tls_version": "Automatic negotiates the highest version supported by Home Assistant."
+        }
+      },
+      "advanced": {
+        "title": "Birth, will and discovery",
+        "description": "Fine-tune the online/offline announcement of this hub and the MQTT discovery behaviour.",
+        "data": {
+          "birth_disable": "Disable birth message",
+          "birth_topic": "Birth topic",
+          "birth_payload": "Birth payload",
+          "will_disable": "Disable will message",
+          "will_topic": "Will topic",
+          "will_payload": "Will payload",
+          "discovery": "Enable MQTT discovery",
+          "discovery_prefix": "Discovery prefix",
+          "entity_namespace": "Entity namespace",
+          "keepalive": "Keepalive interval (seconds)",
+          "reconnect_backoff_min": "Minimum reconnect delay (seconds)",
+          "reconnect_backoff_max": "Maximum reconnect delay (seconds)",
+          "birth_qos": "Birth quality of service",
+          "birth_retain": "Birth retained",
+          "birth_disconnect": "Birth offline payload",
+          "will_qos": "Will quality of service",
+          "will_retain": "Will retained"
+        },
+        "data_description": {
+          "birth_disable": "When enabled, this hub publishes no online/offline announcement at all.",
+          "birth_topic": "Topic that receives the online message after every connect and the offline message on a clean shutdown.",
+          "birth_payload": "Payload of the online message. An empty field keeps the default.",
+          "will_disable": "When enabled, the broker publishes nothing when this hub dies.",
+          "will_topic": "Topic the broker publishes when this hub disconnects unexpectedly.",
+          "will_payload": "Payload of the will message, for example offline.",
+          "discovery": "Discover entities published under the discovery prefix by other devices.",
+          "discovery_prefix": "First path segment of discovery topics, homeassistant by default.",
+          "entity_namespace": "Optional prefix added to every entity of this hub. Leave empty to use the hub name.",
+          "keepalive": "Seconds between MQTT PINGREQ heartbeats. 60 by default.",
+          "reconnect_backoff_min": "First delay after a dropped connection; it doubles on every failed attempt.",
+          "reconnect_backoff_max": "Upper bound of the exponential reconnect back-off.",
+          "birth_qos": "Quality of service of the birth message.",
+          "birth_retain": "Keep the birth message on the broker until a newer one replaces it.",
+          "birth_disconnect": "Payload of the offline message published on a clean shutdown. An empty field keeps the default.",
+          "will_qos": "Quality of service of the will message.",
+          "will_retain": "Keep the will message on the broker until a newer one replaces it."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Update credentials",
+        "description": "The hub could not authenticate against the broker. Provide the current credentials.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        },
+        "data_description": {
+          "username": "Username for broker authentication.",
+          "password": "Password for broker authentication."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure hub",
+        "description": "Change the broker endpoint of this hub. The discovered entities are kept.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "transport": "Transport",
+          "protocol": "Protocol version",
+          "client_id": "Client id"
+        },
+        "data_description": {
+          "host": "Hostname or IP address of the MQTT broker.",
+          "port": "TCP port of the broker.",
+          "transport": "tcp or websockets.",
+          "protocol": "3.1, 3.1.1 or 5.",
+          "client_id": "Client id sent to the broker. Empty generates a unique one."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Multi MQTT options",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "transport": "Transport",
+          "protocol": "Protocol version",
+          "ws_path": "WebSocket path",
+          "ws_headers": "WebSocket headers (JSON object)",
+          "username": "Username",
+          "password": "Password",
+          "client_id": "Client id",
+          "ca_cert": "CA certificate (PEM)",
+          "client_cert": "Client certificate (PEM)",
+          "client_key": "Client private key (PEM)",
+          "tls_insecure": "Skip certificate validation",
+          "tls_version": "TLS version",
+          "birth_disable": "Disable birth message",
+          "birth_topic": "Birth topic",
+          "birth_payload": "Birth payload",
+          "will_disable": "Disable will message",
+          "will_topic": "Will topic",
+          "will_payload": "Will payload",
+          "discovery": "Enable MQTT discovery",
+          "discovery_prefix": "Discovery prefix",
+          "entity_namespace": "Entity namespace",
+          "keepalive": "Keepalive interval (seconds)",
+          "reconnect_backoff_min": "Minimum reconnect delay (seconds)",
+          "reconnect_backoff_max": "Maximum reconnect delay (seconds)",
+          "birth_qos": "Birth quality of service",
+          "birth_retain": "Birth retained",
+          "birth_disconnect": "Birth offline payload",
+          "will_qos": "Will quality of service",
+          "will_retain": "Will retained"
+        },
+        "data_description": {
+          "host": "Hostname or IP address of the MQTT broker.",
+          "port": "TCP port of the broker.",
+          "transport": "tcp or websockets.",
+          "protocol": "3.1, 3.1.1 or 5.",
+          "ws_path": "Path of the MQTT endpoint, for example /mqtt.",
+          "ws_headers": "Extra handshake headers as a JSON object.",
+          "username": "Optional username for broker authentication.",
+          "password": "Optional password for broker authentication.",
+          "client_id": "Client id sent to the broker.",
+          "ca_cert": "Root certificates used to verify the broker.",
+          "client_cert": "Certificate for mutual TLS authentication.",
+          "client_key": "Private key for the client certificate.",
+          "tls_insecure": "Do not verify the broker certificate.",
+          "tls_version": "Minimum/forced TLS version or automatic.",
+          "birth_disable": "When enabled, this hub publishes no online/offline announcement at all.",
+          "birth_topic": "Topic that receives the online message after every connect and the offline message on a clean shutdown.",
+          "birth_payload": "Payload of the online message. An empty field keeps the default.",
+          "will_disable": "When enabled, the broker publishes nothing when this hub dies.",
+          "will_topic": "Topic the broker publishes when this hub disconnects unexpectedly.",
+          "will_payload": "Payload of the will message, for example offline.",
+          "discovery": "Enable MQTT discovery for this hub.",
+          "discovery_prefix": "First segment of discovery topics.",
+          "entity_namespace": "Prefix added to every entity of this hub.",
+          "keepalive": "Seconds between MQTT PINGREQ heartbeats.",
+          "reconnect_backoff_min": "First delay of the exponential reconnect back-off.",
+          "reconnect_backoff_max": "Upper bound of the reconnect back-off.",
+          "birth_qos": "Quality of service of the birth message.",
+          "birth_retain": "Keep the birth message on the broker until a newer one replaces it.",
+          "birth_disconnect": "Payload of the offline message published on a clean shutdown. An empty field keeps the default.",
+          "will_qos": "Quality of service of the will message.",
+          "will_retain": "Keep the will message on the broker until a newer one replaces it."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the broker. Check the host, port and the network.",
+      "connection_refused": "The broker refused the connection.",
+      "timeout": "Connecting to the broker timed out.",
+      "invalid_ca_certificate": "The CA certificate is not valid PEM data.",
+      "invalid_client_certificate": "The client certificate or private key is not valid PEM data.",
+      "client_certificate_pair_required": "A client certificate and its private key must be provided together.",
+      "auth": "Authentication failed. Check the username and password.",
+      "tls_error": "The TLS handshake failed. Check the certificates and the TLS settings.",
+      "unknown": "The broker refused the connection for an unknown reason.",
+      "disconnect": "The connection to the broker was closed unexpectedly."
+    }
+  }
+}

@@ -1,0 +1,235 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "该 Broker 已作为中枢配置（host、端口与 client id 完全相同）。",
+      "reconfigure_successful": "中枢配置已更新。",
+      "reauth_successful": "重新认证成功，中枢已恢复连接。"
+    },
+    "error": {
+      "cannot_connect": "无法连接 Broker，请检查主机、端口与网络。",
+      "connection_refused": "Broker 拒绝了连接，请确认该端口正在监听。",
+      "timeout": "连接 Broker 超时。",
+      "invalid_ca_certificate": "CA 证书不是有效的 PEM 数据。",
+      "invalid_client_certificate": "客户端证书或私钥不是有效的 PEM 数据。",
+      "client_certificate_pair_required": "客户端证书与私钥必须成对提供。",
+      "auth": "认证失败，请检查用户名和密码。",
+      "tls_error": "TLS 握手失败，请检查证书与 TLS 设置。",
+      "unknown": "Broker 以未知原因拒绝了连接。",
+      "disconnect": "与 Broker 的连接意外断开。",
+      "required_field": "请先填写 Broker 主机名，再测试连接。"
+    },
+    "step": {
+      "broker": {
+        "title": "连接 MQTT Broker",
+        "description": "一个中枢只连接一个 Broker，各中枢之间完全独立。",
+        "data": {
+          "name": "中枢名称",
+          "host": "主机",
+          "port": "端口",
+          "transport": "传输方式",
+          "protocol": "协议版本",
+          "ws_path": "WebSocket 路径",
+          "ws_headers": "WebSocket 请求头（JSON 对象）"
+        },
+        "data_description": {
+          "name": "中枢的友好名称，用于设备名与实体前缀。",
+          "host": "MQTT Broker 的主机名或 IP，例如 broker.example.com。",
+          "port": "明文 TCP 为 1883，TLS 为 8883，WebSocket 为 8083/8084。",
+          "transport": "WebSockets 使用 ws:// 或 wss:// 承载的 MQTT 二进制协议。",
+          "protocol": "3.1、3.1.1 或 5。",
+          "ws_path": "MQTT 端点路径，例如 /mqtt。仅在使用 WebSocket 传输时生效。",
+          "ws_headers": "WebSocket 握手时附加的 HTTP 请求头，JSON 对象格式。"
+        }
+      },
+      "credentials": {
+        "title": "凭据",
+        "description": "Broker 允许匿名接入时留空即可。",
+        "data": {
+          "username": "用户名",
+          "password": "密码",
+          "client_id": "Client ID"
+        },
+        "data_description": {
+          "username": "可选的 Broker 认证用户名。",
+          "password": "可选的 Broker 认证密码，保存在配置条目中。",
+          "client_id": "发给 Broker 的客户端标识，留空则自动生成唯一值。"
+        }
+      },
+      "tls": {
+        "title": "TLS",
+        "description": "直接粘贴 PEM 证书内容；留空则使用操作系统信任库（在配置了 CA 或使用 TLS 端口时）。",
+        "data": {
+          "ca_cert": "CA 证书（PEM）",
+          "client_cert": "客户端证书（PEM）",
+          "client_key": "客户端私钥（PEM）",
+          "tls_insecure": "跳过证书校验",
+          "tls_version": "TLS 版本"
+        },
+        "data_description": {
+          "ca_cert": "用于校验 Broker 的根证书，留空表示使用系统信任库。",
+          "client_cert": "双向 TLS 认证使用的证书，需与下方私钥一起提供。",
+          "client_key": "上方客户端证书对应的私钥。",
+          "tls_insecure": "不校验 Broker 证书。自签证书时方便，但安全性较弱。",
+          "tls_version": "自动表示协商 Home Assistant 支持的最高版本。"
+        }
+      },
+      "advanced": {
+        "title": "Birth、Will 与发现",
+        "description": "配置中枢的上下线播报与 MQTT 发现行为。",
+        "data": {
+          "birth_disable": "禁用 Birth 消息",
+          "birth_topic": "Birth 主题",
+          "birth_payload": "Birth 负载",
+          "will_disable": "禁用 Will 消息",
+          "will_topic": "Will 主题",
+          "will_payload": "Will 负载",
+          "discovery": "启用 MQTT 发现",
+          "discovery_prefix": "发现前缀",
+          "entity_namespace": "实体命名空间",
+          "keepalive": "心跳间隔（秒）",
+          "reconnect_backoff_min": "重连最小间隔（秒）",
+          "reconnect_backoff_max": "重连最大间隔（秒）",
+          "birth_qos": "Birth 服务质量",
+          "birth_retain": "Birth 保留",
+          "birth_disconnect": "Birth 离线负载",
+          "will_qos": "Will 服务质量",
+          "will_retain": "Will 保留"
+        },
+        "data_description": {
+          "birth_disable": "启用后，该中枢完全不发布在线/离线通告。",
+          "birth_topic": "每次连接后接收在线消息的主题；干净关闭时接收离线消息。",
+          "birth_payload": "在线消息的负载，留空则使用默认值。",
+          "will_disable": "启用后，中枢意外断开时 Broker 不会发布任何消息。",
+          "will_topic": "中枢意外断开时由 Broker 发布的主题。",
+          "will_payload": "Will 消息的负载，例如 offline。",
+          "discovery": "自动发现其他设备发布在发现前缀下的实体。",
+          "discovery_prefix": "发现主题的第一个路径段，默认 homeassistant。",
+          "entity_namespace": "追加到本中枢所有实体上的前缀，留空时使用中枢名称。",
+          "keepalive": "MQTT PINGREQ 心跳间隔秒数，默认 60。",
+          "reconnect_backoff_min": "断线后的首次重连延迟，每次失败后翻倍。",
+          "reconnect_backoff_max": "指数退避重连延迟的上限。",
+          "birth_qos": "Birth 消息的服务质量（QoS）。",
+          "birth_retain": "将 Birth 消息保留在 Broker 上，直到被更新的消息替换。",
+          "birth_disconnect": "干净关闭时发布的离线消息负载，留空则使用默认值。",
+          "will_qos": "Will 消息的服务质量（QoS）。",
+          "will_retain": "将 Will 消息保留在 Broker 上，直到被更新的消息替换。"
+        }
+      },
+      "reauth_confirm": {
+        "title": "更新凭据",
+        "description": "中枢无法通过 Broker 认证，请输入当前凭据。",
+        "data": {
+          "username": "用户名",
+          "password": "密码"
+        },
+        "data_description": {
+          "username": "Broker 认证用户名。",
+          "password": "Broker 认证密码。"
+        }
+      },
+      "reconfigure": {
+        "title": "重新配置中枢",
+        "description": "修改该中枢的 Broker 接入参数，已发现的实体将保留。",
+        "data": {
+          "host": "主机",
+          "port": "端口",
+          "transport": "传输方式",
+          "protocol": "协议版本",
+          "client_id": "Client ID"
+        },
+        "data_description": {
+          "host": "MQTT Broker 的主机名或 IP。",
+          "port": "Broker 的 TCP 端口。",
+          "transport": "tcp 或 websockets。",
+          "protocol": "3.1、3.1.1 或 5。",
+          "client_id": "发给 Broker 的客户端标识，留空自动生成。"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Multi MQTT 选项",
+        "data": {
+          "host": "主机",
+          "port": "端口",
+          "transport": "传输方式",
+          "protocol": "协议版本",
+          "ws_path": "WebSocket 路径",
+          "ws_headers": "WebSocket 请求头（JSON 对象）",
+          "username": "用户名",
+          "password": "密码",
+          "client_id": "Client ID",
+          "ca_cert": "CA 证书（PEM）",
+          "client_cert": "客户端证书（PEM）",
+          "client_key": "客户端私钥（PEM）",
+          "tls_insecure": "跳过证书校验",
+          "tls_version": "TLS 版本",
+          "birth_disable": "禁用 Birth 消息",
+          "birth_topic": "Birth 主题",
+          "birth_payload": "Birth 负载",
+          "will_disable": "禁用 Will 消息",
+          "will_topic": "Will 主题",
+          "will_payload": "Will 负载",
+          "discovery": "启用 MQTT 发现",
+          "discovery_prefix": "发现前缀",
+          "entity_namespace": "实体命名空间",
+          "keepalive": "心跳间隔（秒）",
+          "reconnect_backoff_min": "重连最小间隔（秒）",
+          "reconnect_backoff_max": "重连最大间隔（秒）",
+          "birth_qos": "Birth 服务质量",
+          "birth_retain": "Birth 保留",
+          "birth_disconnect": "Birth 离线负载",
+          "will_qos": "Will 服务质量",
+          "will_retain": "Will 保留"
+        },
+        "data_description": {
+          "host": "MQTT Broker 的主机名或 IP。",
+          "port": "Broker 的 TCP 端口。",
+          "transport": "tcp 或 websockets。",
+          "protocol": "3.1、3.1.1 或 5。",
+          "ws_path": "MQTT 端点路径，例如 /mqtt。",
+          "ws_headers": "握手的附加 HTTP 请求头，JSON 对象。",
+          "username": "可选的 Broker 认证用户名。",
+          "password": "可选的 Broker 认证密码。",
+          "client_id": "发给 Broker 的客户端标识。",
+          "ca_cert": "用于校验 Broker 的根证书。",
+          "client_cert": "双向 TLS 认证使用的证书。",
+          "client_key": "客户端证书对应的私钥。",
+          "tls_insecure": "不校验 Broker 证书。",
+          "tls_version": "指定或自动协商 TLS 版本。",
+          "birth_disable": "启用后，该中枢完全不发布在线/离线通告。",
+          "birth_topic": "每次连接后接收在线消息的主题；干净关闭时接收离线消息。",
+          "birth_payload": "在线消息的负载，留空则使用默认值。",
+          "will_disable": "启用后，中枢意外断开时 Broker 不会发布任何消息。",
+          "will_topic": "中枢意外断开时由 Broker 发布的主题。",
+          "will_payload": "Will 消息的负载，例如 offline。",
+          "discovery": "为本中枢启用 MQTT 发现。",
+          "discovery_prefix": "发现主题的第一段。",
+          "entity_namespace": "追加到本中枢所有实体上的前缀。",
+          "keepalive": "MQTT PINGREQ 心跳间隔秒数。",
+          "reconnect_backoff_min": "指数退避重连的首次延迟。",
+          "reconnect_backoff_max": "重连退避延迟的上限。",
+          "birth_qos": "Birth 消息的服务质量（QoS）。",
+          "birth_retain": "将 Birth 消息保留在 Broker 上，直到被更新的消息替换。",
+          "birth_disconnect": "干净关闭时发布的离线消息负载，留空则使用默认值。",
+          "will_qos": "Will 消息的服务质量（QoS）。",
+          "will_retain": "将 Will 消息保留在 Broker 上，直到被更新的消息替换。"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "无法连接 Broker，请检查主机、端口与网络。",
+      "connection_refused": "Broker 拒绝了连接。",
+      "timeout": "连接 Broker 超时。",
+      "invalid_ca_certificate": "CA 证书不是有效的 PEM 数据。",
+      "invalid_client_certificate": "客户端证书或私钥不是有效的 PEM 数据。",
+      "client_certificate_pair_required": "客户端证书与私钥必须成对提供。",
+      "auth": "认证失败，请检查用户名和密码。",
+      "tls_error": "TLS 握手失败，请检查证书与 TLS 设置。",
+      "unknown": "Broker 以未知原因拒绝了连接。",
+      "disconnect": "与 Broker 的连接意外断开。"
+    }
+  }
+}
