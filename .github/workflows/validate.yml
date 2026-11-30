@@ -1,0 +1,91 @@
+<workflow>
+name: HACS / hassfest validation
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "0 22 * * *"
+
+jobs:
+  hacs:
+    name: HACS validation
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: Check out the repository
+        uses: "actions/checkout@v4"
+      - name: HACS validation
+        uses: "hacs/action@main"
+        with:
+          category: "integration"
+
+  hassfest:
+    name: Hassfest validation
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: Check out the repository
+        uses: "actions/checkout@v4"
+      - name: Run hassfest
+        uses: "home-assistant/actions/hassfest@master"
+
+  tests:
+    name: Lint and tests (Python ${{ matrix.python }})
+    runs-on: "ubuntu-latest"
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - name: Check out the repository
+        uses: "actions/checkout@v4"
+      - name: Set up Python
+        uses: "actions/setup-python@v5"
+        with:
+          python-version: "${{ matrix.python }}"
+          cache: "pip"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-test.txt
+      - name: Mosquitto configuration
+        # One configuration, five listeners: an anonymous plain one, a spare
+        # anonymous one (the reconnect cases move a hub to it), one that
+        # requires the user below, a TLS one and a WebSocket one.  The container
+        # maps its single exposed port to the first listener; the others are
+        # reached through the docker network of the job.
+        run: |
+          docker run -d --name mm-mosquitto \
+            -p 1883:1883 -p 1884:1884 -p 1885:1885 -p 8883:8883 -p 8083:8083 \
+            -v "$PWD/tests/ci/mosquitto:/mosquitto/config" \
+            -v "$PWD/tests/tls:/mosquitto/tls" \
+            eclipse-mosquitto:2
+          for attempt in $(seq 1 30); do
+            if docker logs mm-mosquitto 2>&1 | grep -q "running"; then break; fi
+            sleep 1
+          done
+          docker logs mm-mosquitto
+      - name: Ruff
+        run: ruff check custom_components tests && ruff format --check custom_components tests
+      - name: Pyright
+        run: npx -y pyright@1.1.399 --project pyrightconfig.json
+      - name: Bandit (HIGH severity)
+        run: bandit -q -lll -r custom_components
+      - name: pytest
+        env:
+          MULTI_MQTT_TEST_HOST: 127.0.0.1
+          MULTI_MQTT_PLAIN_PORT: "1883"
+          MULTI_MQTT_SPARE_PORT: "1885"
+          MULTI_MQTT_AUTH_PORT: "1884"
+          MULTI_MQTT_TLS_PORT: "8883"
+          MULTI_MQTT_WS_PORT: "8083"
+          MULTI_MQTT_USER: ci
+          MULTI_MQTT_PASSWORD: ci-password
+          MULTI_MQTT_CAFILE: tests/tls/server.crt
+          # CI never depends on an internet broker; the public-broker smoke
+          # test is an opt-in case that runs on a developer machine
+          MULTI_MQTT_SKIP_EMQX: "1"
+        run: pytest -q
+      - name: Mosquitto log (on failure)
+        if: failure()
+        run: docker logs mm-mosquitto
+

@@ -1,0 +1,26 @@
+name: Release
+
+# Build the integration zip and attach it to a published release so HACS can
+# install a single archive (hacs.json sets `zip_release`).
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  build:
+    name: Build and upload the integration archive
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Zip the integration
+        run: |
+          cd custom_components/multi_mqtt
+          zip -r ../../../multi_mqtt.zip . -x "__pycache__/*"
+      - name: Upload to the release
+        uses: shogo82148/actions-github-release@v1
+        with:
+          path: multi_mqtt.zip
