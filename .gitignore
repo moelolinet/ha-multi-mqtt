@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local env and secret material (never commit either; see README)
+.env
+*.pem
+*.key
+*.crt
+
+# Editors
+.idea/
+.vscode/
+
+# Build / dist
+dist/
+build/
+*.egg-info/
+
+# Local tooling and test artefacts
+tools/
+mosquitto-install.exe
+tests/tmp_*
+
+# Agent scratch patterns (this repository is worked on by coding agents;
+# a file matching any of these is never repository content)
+_*
+*.log
+*.diff
+*.patch
+
+# hassfest sandbox directory (recreated on every run)
+.hass-config/

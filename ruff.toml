@@ -1,0 +1,53 @@
+line-length = 88
+target-version = "py312"
+
+[lint]
+select = ["ALL"]
+ignore = [
+    "ANN401",
+    "ARG001",
+    "ARG002",
+    "COM812",
+    "CPY001",
+    "PLC0415",
+    "PLR0911",
+    "C901",
+    "PERF401",
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    "D203",
+    "D213",
+    "EM101",
+    "EM102",
+    "E501",
+    "FBT",
+    "PLR0912",
+    "PLR0913",
+    "PLR0915",
+    "PLR0917",
+    "PLR2004",
+    "PTH",
+    "S101",
+    "S105",
+    # A paho callback owns the only reference to its socket, so the broad
+    # exception around ``loop_read``/``loop_write`` is deliberate: any failure
+    # there means the connection is gone and the caller re-checks the queue.
+    "BLE001",
+    "TC001",
+    "TC002",
+    "TC003",
+    "TRY003",
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["ANN", "D", "PLR2004", "SLF001", "E501", "DTZ005", "ARG005", "PT022", "RUF012", "ASYNC", "T201", "E402", "ICN001", "B018", "PT015", "B011", "PT018"]
+"tests/test_broker_emqx.py" = ["F811"]
+"socketfix_pytest_plugin.py" = ["ANN", "D", "SLF001", "E501", "PT022"]
+"custom_components/multi_mqtt/abbreviations.py" = ["A001", "RUF001", "RUF002", "RUF003"]
+"custom_components/multi_mqtt/*platform_helpers.py" = ["PYI034", "ARG004"]
+
+[format]
+quote-style = "double"
+
+
