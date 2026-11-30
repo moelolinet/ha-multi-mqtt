@@ -27,9 +27,11 @@ mosquitto-install.exe
 # Scratch directories the test suite leaves behind.
 tests/tmp_*/
 
-# Agent scratch: a leading underscore is never repository content, and neither
-# are captured logs, diffs or patches.
-_*
+# Agent scratch: captured logs, diffs and patches are never repository
+# content.  Scratch paths are anchored at the repository root so that real
+# package files -- any __init__.py included -- are never matched by accident.
+/_*
+/_*/
 *.log
 *.diff
 *.patch
