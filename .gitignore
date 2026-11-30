@@ -1,4 +1,3 @@
-# Python
 __pycache__/
 *.py[cod]
 .venv*/
@@ -9,32 +8,31 @@ __pycache__/
 coverage.xml
 htmlcov/
 
-# Local env and secret material (never commit either; see README)
+# Local environment and secret material.
 .env
-*.pem
-*.key
-*.crt
 
-# Editors
+# Editors.
 .idea/
 .vscode/
 
-# Build / dist
+# Build artefacts.
 dist/
 build/
 *.egg-info/
 
-# Local tooling and test artefacts
+# The local Mosquitto used as the developer test broker, and the installer.
 tools/
 mosquitto-install.exe
-tests/tmp_*
 
-# Agent scratch patterns (this repository is worked on by coding agents;
-# a file matching any of these is never repository content)
+# Scratch directories the test suite leaves behind.
+tests/tmp_*/
+
+# Agent scratch: a leading underscore is never repository content, and neither
+# are captured logs, diffs or patches.
 _*
 *.log
 *.diff
 *.patch
 
-# hassfest sandbox directory (recreated on every run)
+# The hassfest sandbox directory, recreated by every run.
 .hass-config/
