@@ -1,0 +1,320 @@
+# Multi MQTT
+
+Multi-broker MQTT hub integration for Home Assistant — built directly on
+`paho-mqtt`, independent of the official `mqtt` integration.
+
+简体中文见 [下文](#简体中文)。
+
+---
+
+## English
+
+### What it does
+
+**One hub = one broker connection = one config entry.** Add as many hubs as you
+have brokers. Every hub owns its own socket, its own subscriptions, its own
+reconnect backoff and its own discovery run, so a flaky broker only disturbs
+its own hub.
+
+The integration can coexist with the official `mqtt` integration: nothing is
+imported from `homeassistant.components.mqtt`, the official entry keeps its own
+single broker and the two never share a connection.
+
+### Features
+
+- **Multiple brokers at once.** Each hub connects, authenticates, retries and
+  reloads on its own.
+- **Full discovery engine.** `homeassistant/<component>/<node>/config` payloads
+  (and the `components` bulk format of MQTT 5) are consumed per hub and produce
+  the same entities as the official integration would — including in-place
+  updates and removal.
+- **All entity platforms authored in YAML or via discovery**: sensor, binary
+  sensor, switch, light, climate, cover, fan, lock, siren, number, select,
+  text, button, scene, camera, notify, device trackers, device automations,
+  tag scanners and more (27 platforms; see `ARCHITECTURE.md`).
+- **MQTT 3.1 / 3.1.1 / 5**, TCP or WebSocket transport, TLS (PEM texts are
+  pasted into the UI and never written to user-readable paths), username and
+  password, client birth/will messages, configurable reconnect backoff.
+- **Services** `multi_mqtt.publish`, `multi_mqtt.dump`, `multi_mqtt.reload`
+  that address one hub, a list of hubs or `all`.
+- **Diagnostics** with redacted passwords and certificate bodies (fingerprint
+  only).
+- **WebSocket debug API** (`multi_mqtt/hubs`, `multi_mqtt/subscribe`,
+  `multi_mqtt/unsubscribe`) mirroring the topic listener of the official
+  integration.
+
+### Requirements
+
+- Home Assistant **2025.11.2** or newer (the minimum declared in
+  `hacs.json`/`manifest.json`). The test suite currently runs against
+  `homeassistant==2025.1.4` in CI; the integration uses no API newer than that.
+- Python 3.12+ (HA 2025.x requirement).
+- `paho-mqtt==2.2.0` and `websockets==17.4` are installed by HA from the
+  manifest requirements.
+
+### Install with HACS
+
+1. Make sure [HACS](https://hacs.xyz/) is installed.
+2. HACS → **Integrations** → three-dot menu → **Custom repositories**.
+3. Repository: `https://github.com/moelolinet/ha-multi-mqtt`,
+   category: **Integration**.
+4. Add, then install **Multi MQTT** from the list.
+5. Restart Home Assistant.
+
+### Install manually
+
+Download `multi_mqtt.zip` from the latest [release](https://github.com/moelolinet/ha-multi-mqtt/releases),
+unpack it into `custom_components/multi_mqtt/` of your Home Assistant
+configuration directory and restart Home Assistant.
+
+### Adding a hub (UI)
+
+Settings → Devices & Services → Add Integration → **Multi MQTT**. The wizard
+has four sheets:
+
+1. **Broker** — name, host, port, transport (TCP/WebSocket), protocol
+   version.
+2. **Credentials** — username / password.
+3. **TLS** — CA certificate, client certificate and key (PEM text), TLS
+   version, optional "accept invalid certificate".
+4. **Advanced** — client id, keepalive, birth/will messages, discovery on/off
+   and prefix, entity namespace, reconnect backoff limits, default encoding.
+
+A connection problem on submit returns you to the sheet that owns the faulty
+field (TLS errors to the TLS sheet, authentication errors to Credentials).
+After the broker sheet you may press **Skip** to accept the remaining defaults
+and create the hub immediately.
+
+The hub entry offers **Configure** (options: the same fields as the Advanced
+sheet), **Reconfigure** (broker/address changes) and a **Re-authenticate**
+flow that appears when the broker refuses the credentials
+(`config_entry_reauth` repairs). When a broker is simply down, the entry still
+loads, the hub shows as *offline* and retries with exponential backoff; the
+integration does not mark the entry as failed.
+
+### YAML entities
+
+The `multi_mqtt:` block binds entity definitions to hubs by hub name (the
+entry title) or config entry id:
+
+```yaml
+multi_mqtt:
+  - hub: living-room
+    sensor:
+      - name: Temperature
+        state_topic: home/temperature
+        unit_of_measurement: "°C"
+        value_template: "{{ value_json.temp }}"
+    switch:
+      - name: Lamp
+        state_topic: home/lamp/state
+        command_topic: home/lamp/set
+        payload_on: "ON"
+        payload_off: "OFF"
+```
+
+Each platform section takes the same options as the official integration.
+After changing the YAML, use **Settings → Devices & Services → Multi MQTT →
+⋯ → Reload**, or call the service below.
+
+### Services
+
+```yaml
+action: multi_mqtt.publish
+data:
+  hub: living-room          # name, entry id, list of either, or "all"
+  topic: home/lamp/set
+  payload: "ON"
+  qos: 1
+  retain: false
+```
+
+`payload_template` renders a Jinja template to the payload; `properties`
+carries MQTT 5 user properties (`content_type`, `user_properties`, …);
+`evaluate_payload: true` parses string payloads as JSON.
+
+```yaml
+action: multi_mqtt.dump
+data:
+  hub: all
+  topic: "#"
+  duration: 30
+```
+
+Captures matching messages into a JSON-lines file
+(`mm_dump-<timestamp>.jsonl`) in the Home Assistant configuration directory —
+useful to learn which topics a device really uses.
+
+```yaml
+action: multi_mqtt.reload
+data:
+  hub: living-room
+```
+
+Reloads the YAML configuration (and reconnects the hub after option changes).
+
+### Troubleshooting
+
+- **Hub stays offline.** Open Settings → Devices & Services → Multi MQTT →
+  the hub → **Download diagnostics**; the `status` section contains the last
+  error code (`connection_refused`, `timeout`, `auth`, `tls_error`, …) and the
+  reconnect counters. Passwords and certificates are redacted.
+- **Live topic view.** The Lovelace card of the official integration can be
+  replaced by the `multi_mqtt/subscribe` WebSocket command (same message
+  shape, an extra required `hub` field).
+- **Broker logs.** Each hub uses a client id derived from the hub name
+  (prefix `ha-multi-mqtt`), so you can recognise it on the broker side.
+
+### Development and tests
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements-test.txt
+docker run -d --name mm-mosquitto -p 1883:1883 -p 1884:1884 -p 1885:1885 \
+  -p 8883:8883 -p 8083:8083 \
+  -v "$PWD/tests/ci/mosquitto:/mosquitto/config" \
+  -v "$PWD/tests/tls:/mosquitto/tls" eclipse-mosquitto:2
+MULTI_MQTT_TEST_HOST=127.0.0.1 MULTI_MQTT_USER=ci MULTI_MQTT_PASSWORD=ci-password \
+  pytest
+```
+
+The suite starts the broker itself when none is reachable
+(`tests/broker.py`). The public broker test (`tests/test_broker_emqx.py`) is
+opt-out via `MULTI_MQTT_SKIP_EMQX=1`; CI sets it, CI never depends on the
+internet.
+
+### Privacy and security notes
+
+- The integration talks only to the brokers you configure. The only external
+  address contacted by the test suite is the public EMQX test broker
+  `broker.emqx.io` (test payloads only — never send real data there).
+- TLS material for the tests (`tests/tls/`) is a throwaway self-signed
+  certificate checked in on purpose; the generator is `tests/gen_cert.py`.
+- Passwords and certificate bodies are stored in the config entry, are never
+  logged, and are reduced to a length + SHA-256 prefix in diagnostics.
+
+### License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
+## 简体中文
+
+### 它做什么
+
+**一个 hub = 一条 broker 连接 = 一个配置条目（config entry）。** 有几个 broker 就添加几个 hub。每个 hub 独立持有自己的连接、订阅、重连退避和发现流程，一个不稳定的 broker 只会影响它自己。
+
+本集成与官方 `mqtt` 集成可以共存：不 import `homeassistant.components.mqtt` 的任何内容，官方条目保留自己的单 broker 连接，两者互不干扰。
+
+### 功能特性
+
+- **多 broker 并发**：每个 hub 独立连接、认证、重试、重载。
+- **完整发现引擎**：按 hub 消费 `homeassistant/<component>/<node>/config` 载荷（以及 MQTT 5 的 `components` 批量格式），产出与官方集成一致的实体，支持原位更新与移除。
+- **全部实体平台**可由 YAML 或发现配置：sensor、binary_sensor、switch、light、climate、cover、fan、lock、siren、number、select、text、button、scene、camera、notify、设备追踪、设备自动化、tag 扫描器等 27 个平台（见 `ARCHITECTURE.md`）。
+- **MQTT 3.1 / 3.1.1 / 5**，TCP 或 WebSocket 传输，TLS（PEM 文本直接在界面粘贴，不落盘到用户可读路径），用户名/密码，客户端 birth/will 消息，可配置重连退避。
+- **服务** `multi_mqtt.publish` / `multi_mqtt.dump` / `multi_mqtt.reload`，可指向单个 hub、hub 列表或 `all`。
+- **诊断信息**自动脱敏：密码与证书正文只保留长度 + SHA-256 前缀指纹。
+- **WebSocket 调试 API**（`multi_mqtt/hubs`、`multi_mqtt/subscribe`、`multi_mqtt/unsubscribe`），与官方集成的主题监听器用法一致。
+
+### 运行要求
+
+- Home Assistant **2025.11.2** 及以上（`hacs.json`/`manifest.json` 声明的最低版本）。测试目前针对 `homeassistant==2025.1.4` 运行，代码未使用更新的 API。
+- Python 3.12+。
+- 依赖 `paho-mqtt==2.2.0`、`websockets==17.4`，由 HA 按 manifest 自动安装。
+
+### HACS 安装
+
+1. 先安装 [HACS](https://hacs.xyz/)。
+2. HACS → **集成（Integrations）** → 右上角三点菜单 → **自定义仓库（Custom repositories）**。
+3. 仓库地址填 `https://github.com/moelolinet/ha-multi-mqtt`，类别选 **集成（Integration）**。
+4. 添加后在列表中找到 **Multi MQTT** 并安装。
+5. 重启 Home Assistant。
+
+### 手动安装
+
+从最新 [Release](https://github.com/moelolinet/ha-multi-mqtt/releases) 下载 `multi_mqtt.zip`，解压到配置目录的 `custom_components/multi_mqtt/`，重启 Home Assistant。
+
+### 添加 hub（界面）
+
+设置 → 设备与服务 → 添加集成 → **Multi MQTT**。向导共四页：
+
+1. **Broker**——名称、主机、端口、传输方式（TCP/WebSocket）、协议版本。
+2. **凭据**——用户名 / 密码。
+3. **TLS**——CA 证书、客户端证书与私钥（PEM 文本）、TLS 版本、可选项"接受无效证书"。
+4. **高级**——client id、keepalive、birth/will 消息、发现开关与前缀、实体命名空间、重连退避上下限、默认编码。
+
+提交时若连接失败，会跳回拥有出错字段的页面（TLS 错误回 TLS 页，认证错误回凭据页）。在 Broker 页之后可以点"跳过"直接使用默认值创建 hub。
+
+条目支持 **配置（options）**（与高级页字段一致）、**重新配置**（改 broker 地址）以及凭据被拒时出现的 **重新认证** 流程。broker 暂时不可达时条目照常加载，hub 显示为"离线"并按指数退避持续重试，不会把条目标记为失败。
+
+### YAML 实体
+
+`multi_mqtt:` 块按 hub 名称（条目标题）或配置条目 id 绑定实体定义：
+
+```yaml
+multi_mqtt:
+  - hub: living-room
+    sensor:
+      - name: Temperature
+        state_topic: home/temperature
+        unit_of_measurement: "°C"
+        value_template: "{{ value_json.temp }}"
+    switch:
+      - name: Lamp
+        state_topic: home/lamp/state
+        command_topic: home/lamp/set
+```
+
+各平台的可用选项与官方集成一致。修改 YAML 后，使用 设置 → 设备与服务 → Multi MQTT → ⋯ → 重新加载，或调用下面的服务。
+
+### 服务
+
+```yaml
+action: multi_mqtt.publish
+data:
+  hub: living-room          # 名称、条目 id、二者组成的列表，或 "all"
+  topic: home/lamp/set
+  payload: "ON"
+  qos: 1
+  retain: false
+```
+
+`payload_template` 可用 Jinja 模板生成 payload；`properties` 携带 MQTT 5 属性；`evaluate_payload: true` 时字符串 payload 先按 JSON 解析。
+
+```yaml
+action: multi_mqtt.dump
+data:
+  hub: all
+  topic: "#"
+  duration: 30
+```
+
+把匹配到的消息写入配置目录下的 JSON lines 文件（`mm_dump-<时间戳>.jsonl`），适合摸清设备真实使用的主题。
+
+```yaml
+action: multi_mqtt.reload
+data:
+  hub: living-room
+```
+
+重新加载 YAML 配置（options 变更后也会重连对应 hub）。
+
+### 故障排查
+
+- **hub 一直离线**：设置 → 设备与服务 → Multi MQTT → 该 hub → 下载诊断信息，`status` 段含最后一次错误码（`connection_refused`、`timeout`、`auth`、`tls_error` 等）与重连计数，密码证书已脱敏。
+- **实时主题面板**：官方集成的 Lovelace 卡片可用 `multi_mqtt/subscribe` 命令替代（消息格式相同，多一个必填的 `hub` 字段）。
+- **broker 侧识别**：每个 hub 的 client id 由 hub 名派生（前缀 `ha-multi-mqtt`）。
+
+### 开发与测试
+
+见上文 English 一节。测试套件在本地无 broker 时会自动拉起 Mosquitto（`tests/broker.py`，仓库默认忽略 `tools/`）。公网 broker 冒烟测试可通过环境变量 `MULTI_MQTT_SKIP_EMQX=1` 跳过，CI 默认跳过，不依赖外网。
+
+### 隐私与安全说明
+
+- 集成只与你配置的 broker 通信。测试套件唯一访问的外部地址是 EMQX 公共测试 broker `broker.emqx.io`（只发测试 payload——请勿向其发送真实数据）。
+- 测试用 TLS 材料（`tests/tls/`）是故意入库的一次性自签名证书，生成器为 `tests/gen_cert.py`。
+- 密码与证书正文保存在配置条目中，不写日志，在诊断信息中仅保留长度 + SHA-256 前缀指纹。
+
+### 许可证
+
+MIT — 见 [LICENSE](LICENSE)。

@@ -1,0 +1,208 @@
+# multi_mqtt internal architecture contract
+
+This file is the **interface contract** between the modules of the custom
+integration `custom_components/multi_mqtt`. It is an internal design document;
+it is published in the repository and must not contain any private host paths,
+addresses or credentials.
+
+The integration connects Home Assistant to any number of MQTT brokers. One
+config entry == one broker connection == one **hub**. Nothing is imported from
+`homeassistant.components.mqtt`; the connection layer is built directly on
+`paho-mqtt` 2.2.0.
+
+## 1. Module map
+
+| module | responsibility |
+| --- | --- |
+| `const.py` | domain, platform list, all config keys, defaults, signal names |
+| `config_schema.py` | shared voluptuous building blocks (availability, device info, origin, base/entity-common schema) |
+| `util.py` | topic matching/validation, template helpers, JSON helpers |
+| `abbreviations.py` | discovery abbreviation table (static data, no HA import) |
+| `certs.py` | write PEM text to 0600 temp files, remove on close |
+| `properties.py` | dict <-> `paho.mqtt.client.Properties` conversion (MQTT 5) |
+| `client.py` | `MqttClient`: one paho connection, TLS, birth/will, backoff reconnect, subscription merge, thread-safe dispatch |
+| `hub.py` | `MultiMqttHub`: per-entry runtime object (client + discovery + listeners + status) |
+| `core.py` | shared entity machinery: `MessageData`, value/command templates, availability mixin, `MultiMqttEntity` base, common config helpers, `namespaced_unique_id`, `discovery_service_existing_entities` |
+| `discovery.py` | per-hub discovery engine (config/avail topics, `components` payloads, abbreviation expansion, in-place updates, removal) |
+| `entity.py` | thin re-export of the base classes from `core.py` (for readability) |
+| `<platform>.py` | one file per entity platform (27 platforms + `camera`) |
+| `device_trigger.py`, `tag.py` | device automation triggers and tag scanner |
+| `services.py`, `services.yaml` | `publish`, `dump`, `reload` |
+| `yaml.py` | `multi_mqtt:` YAML config -> entities |
+| `websocket_api.py` | `multi_mqtt/subscribe` + `multi_mqtt/hubs` debug API |
+| `diagnostics.py` | redacted diagnostics |
+| `config_flow.py` | UI add/edit/reauth/reconfigure |
+| `__init__.py` | entry setup, platform forwarding, services, HA-stop hook |
+
+## 2. Runtime object
+
+`entry.runtime_data` holds a `MultiMqttHub`. Helpers:
+
+```python
+hub = get_hub(hass, entry)      # raises MqttUnavailableError when not set up
+```
+
+`MultiMqttHub` public surface (already implemented in `hub.py`):
+
+```python
+hub.hub_id: str                     # == config entry id
+hub.name: str                       # display name
+hub.config: dict[str, Any]          # merged data + options
+hub.connected: bool
+hub.status: HubStatus               # .connected/.error/.error_code/.connect_count/...
+hub.status_data: dict[str, Any]     # JSON-friendly, used by diagnostics
+hub.client: MqttClient
+hub.discovery: MultiMqttDiscovery | None
+hub.discovery_enabled: bool
+hub.discovery_prefix: str
+hub.entity_namespace: str | None    # optional entity name prefix (from options)
+
+await hub.async_publish(topic, payload=None, qos=0, retain=False,
+                        encoding="utf-8", properties=None) -> None
+await hub.async_subscribe(topic, callback, qos=0, options=None) -> Callable[[], None]
+hub.add_status_listener(cb) -> Callable[[], None]     # cb() on every status change
+await hub.async_update_config(config)                 # options applied, reconnects
+await hub.async_cleanup()                             # full teardown (unload)
+await hub.async_shutdown()                            # HA stop: offline birth + disconnect
+```
+
+`async_subscribe` callback signature (must stay synchronous and cheap):
+
+```python
+def cb(topic: str, payload: bytes | None, qos: int, retain: bool) -> None
+```
+
+`MqttClient` raises `MqttUnavailableError` (subclass of `MqttError`) when the hub
+is not connected; `MqttPublishError` / `MqttSubscribeError` for protocol level
+errors; `MqttConnectionError` subclasses (`MqttCredentialsError`,
+`MqttTLSLError`, `MqttTimeoutError`, `MqttConnectionRefusedError`, each with an
+`error_code: str`) for connection failures.
+
+## 3. Entity config keys
+
+`config_schema.py` re-exports/defines every key used by entity configs. Modules
+must import keys from `homeassistant.const` first, then from `.const` /
+`.config_schema`. Never invent a key name that differs from the official
+integration; the payload of a discovery config for the official integration must
+be accepted verbatim.
+
+Shared schema blocks available in `config_schema.py`:
+`BASE_SCHEMA`, `ENTITY_COMMON_SCHEMA`, `AVAILABILITY_SCHEMA`,
+`AVAILABILITY_SINGLE_SCHEMA`, `AVAILABILITY_LIST_SCHEMA`, `DEVICE_INFO_SCHEMA`,
+`ORIGIN_INFO_SCHEMA`, `PAYLOAD_ON_OFF_SCHEMA`, `QOS_SCHEMA`, `ENCODING_SCHEMA`,
+`AVAILABILITY_MODE_SCHEMA`, `ENTITY_CATEGORIES_SCHEMA`,
+`valid_publish_topic_strict`, `valid_subscribe_topic_strict`,
+`validate_device_has_at_least_one_identifier`, `HUB_TARGET_SCHEMA`.
+
+Every platform schema is built as
+`BASE_SCHEMA.extend({...}).extend(ENTITY_COMMON_SCHEMA.schema).extend(AVAILABILITY_SCHEMA.schema)`
+(or the equivalent for the platforms that define their own availability block).
+
+## 4. Core entity machinery (`core.py`)
+
+``MessageData is defined in client.py (see there) and re-exported by
+ntity.py; the entity machinery consumes it unchanged.
+
+`python
+class MqttValueTemplate:                 # renders a value_template or returns payload
+    def __init__(self, template_str: str | None, *, entity=None) -> None
+    def async_range_to_native_type(self, msg, *, render_on_missing=None) -> Any
+    async def async_render_with_possible_json_value(self, msg, *, error_log_fn=None) -> Any
+
+class MqttCommandTemplate:               # renders a command_template
+    def __init__(self, template_str: str | None, *, entity=None) -> None
+    async def async_render(self, value: Any, variables: dict[str, Any] | None = None) -> Any
+
+class MultiMqttEntity(entity.Entity)     # availability, attributes, device, origin
+```
+
+`MultiMqttEntity.__init__(hass, hub, config, discovery_data=None)`. It handles:
+`availability`, `availability_mode`, `availability_topic`, `qos`, `encoding`,
+`name`/`friendly_name` (with `hub.entity_namespace` prefix), `icon` (may be a
+template), `entity_category`, `entity_picture`, `json_attributes_topic` +
+`json_attributes_template`, `device` (device registry info), `origin` (stored as
+`config["discovery_hash"]`-adjacent origin info), `unique_id` namespacing,
+`enabled_by_default` (and the deprecated `disabled_by_default`), and the
+attribute block-list for `json_attributes`.
+
+`self._availability_parsed()` returns `None` (no availability configured),
+`True`/`False`. Entities call `self._process_availability_state(payload, config)`
+indirectly through the mixin.
+
+Helper used by every platform setup:
+
+```python
+namespaced_unique_id(hub, config) -> str | None
+# -> f"{hub.hub_id}_{config[CONF_UNIQUE_ID]}" (plus entity namespace when set)
+
+discovery_service_existing_entities(hub, platform_domain, entity_type) -> None
+# re-creates registry entities for a hub when the platform is (re)loaded
+```
+
+Both live in `core.py`/`entity.py`; platform modules import them from
+`.entity`.
+
+## 5. Discovery signals
+
+Per hub, two dispatcher signals (already in `const.py`):
+
+```python
+SIGNAL_DISCOVERY_UPDATE.format(hub_id=hub.hub_id)   # payload: (platform, config)
+SIGNAL_DISCOVERY_REMOVE.format(hub_id=hub.hub_id)   # payload: (platform, discovery_hash)
+SIGNAL_HUB_STATE_CHANGED.format(hub_id=hub.hub_id)  # payload: (connected, error)
+```
+
+Platform modules subscribe with `async_dispatcher_connect` inside
+`async_setup_entry` and create/remove entities when their own platform name
+appears. `discovery_hash` is computed by `discovery.py` and stored on the entity
+as `_attr_discovery_hash`; removal only happens when the hash matches.
+
+Entity unique IDs are always namespaced by the hub id so two brokers can expose
+the same `unique_id` without colliding.
+
+## 6. YAML config
+
+`multi_mqtt:` in `configuration.yaml` holds a list of hub sections:
+
+```yaml
+multi_mqtt:
+  - hub: my-broker-name-or-entry-id
+    sensor:
+      - name: "Outside temperature"
+        state_topic: "home/outside/temperature"
+        unit_of_measurement: "°C"
+```
+
+`yaml.py` validates each platform section with the platform's
+`PLATFORM_SCHEMA` (which is extended with a required `hub` key), resolves the
+target hub (by entry id or by the entry title, case-insensitive), and calls the
+platform's `async_setup_yaml(hass, entry, config, platform, discovery_hash)`.
+
+Platform signature (mandatory for every platform module):
+
+```python
+async def async_setup_yaml(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    config: ConfigType,
+    platform: EntityPlatform,
+    discovery_hash: str | None = None,
+) -> None: ...
+```
+
+## 7. Cleanup rules
+
+- Every subscription created by an entity goes through `hub.async_subscribe`,
+  which returns an unsubscribe callable; entities call it in
+  `async_will_remove_from_hass`.
+- `async_cleanup` on the hub cancels the reconnect task, stops the paho loop
+  thread, clears subscriptions, stops discovery and removes all listeners.
+- Unloading a config entry must leave no tasks, no threads, no subscriptions and
+  no entities behind (`EntityPlatform.async_reset` is used for that).
+
+## 8. Status entity
+
+Every hub creates a `binary_sensor` "connected" diagnostic entity in
+`__init__.py` (not via discovery) with `unique_id = f"{hub.hub_id}_connected"`,
+`entity_category=DIAGNOSTIC`, device = the hub device (identifiers
+`("multi_mqtt", hub.hub_id)`).
