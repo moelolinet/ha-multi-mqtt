@@ -1,0 +1,6 @@
+# The certificate and key of the integration tests are throwaway test material
+# (see README.md) and are tracked on purpose; re-allow them after the key
+# patterns of the top level .gitignore.
+!server.crt
+!server.key
+!server.pem

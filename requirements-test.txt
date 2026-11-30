@@ -1,0 +1,12 @@
+# Test and lint requirements for the multi_mqtt integration CI.
+homeassistant==2025.1.4
+paho-mqtt==2.2.0
+websockets==17.4
+voluptuous==0.15.2
+pytest==8.3.4
+pytest-homeassistant-custom-component==0.13.205
+pytest-asyncio==0.24.0
+pytest-socket==0.7.0
+ruff==0.17.6
+bandit==1.9.4
+cryptography==44.0.0

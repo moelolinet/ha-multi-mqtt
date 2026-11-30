@@ -1,0 +1,2 @@
+# the CI password file is a throwaway test credential, not a secret
+!'passwd'
