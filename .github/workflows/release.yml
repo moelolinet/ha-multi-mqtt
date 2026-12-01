@@ -3,19 +3,19 @@ name: Release
 # Build the integration zip and attach it to a published release so HACS can
 # install a single archive (hacs.json sets `zip_release`).
 #
-# A release event starts this workflow, and the job hands the archive to the
-# release through the REST endpoint rather than a third-party action: the
-# uploader used before has been removed from GitHub, and the two official
-# release actions are deprecated and archived.  A manual dispatch is offered as
-# well, with the token as an input, because the scheduled jobs of this account
-# have been observed to report failure without creating a job or a log.
+# The archive is handed to the release through its upload endpoint instead of an
+# action: the uploader this job used before has been removed from GitHub, and the
+# two official release actions are deprecated and archived.  The job keeps the
+# archive as a run artifact as well, so the bytes survive even if the endpoint
+# refuses them.  A manual dispatch may carry its own token for the case where a
+# scheduled job is reported failed without ever producing a log.
 
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
-      tag:
+      release_tag:
         description: "Release to upload to (empty for the release of this event)"
         required: false
         type: string
@@ -47,13 +47,14 @@ jobs:
       - name: Attach the archive to the release
         run: |
           release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id)"
-          gh api -X POST --method POST \
-            "repos/$GITHUB_REPOSITORY/uploads$(basename "$(printf '%s' "$GITHUB_REPOSITORY" | sed 's|.*|/repos|')")" >/dev/null 2>&1 || true
-          url="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq .upload_url | sed 's/{[^}]*}//')"
-          curl -fsSL -o /dev/null -w '%{http_code}\n' -X POST \
+          endpoint="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq .upload_url)"
+          endpoint="${endpoint%%\{*}?name=multi_mqtt.zip"
+          code="$(curl -s -o response.json -w '%{http_code}' -X POST \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H 'Content-Type: application/zip' \
             --data-binary @multi_mqtt.zip \
-            "$url?name=multi_mqtt.zip"
+            "$endpoint")"
+          echo "the upload endpoint answered $code: $(cat response.json)"
+          test "$code" = 201
         env:
-          TAG: "${{ inputs.tag || github.ref_name }}"
+          TAG: "${{ inputs.release_tag || github.event.release.tag_name || github.ref_name }}"
