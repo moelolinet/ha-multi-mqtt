@@ -15,7 +15,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
-from typing import Any, Final, cast
+from typing import Any, Final, Literal, cast
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -40,12 +40,6 @@ _LOGGER = logging.getLogger(__name__)
 #: The key that holds the discovery hash inside a dispatched configuration.  It
 #: is not part of the payload a device author writes; the engine writes it so the
 #: ledger of a payload can tell which entity a component owns.
-CONF_DISCOVERY_HASH: Final = "discovery_hash"
-
-#: The key that holds the discovery hash inside a dispatched configuration.  It
-#: is not part of the payload a device author writes; the engine writes it so
-#: that the ledger of a payload can retract an entity without recomputing its
-#: hash from an identity that the payload no longer uses.
 CONF_DISCOVERY_HASH: Final = "discovery_hash"
 
 #: Key a component of a device payload gets the topic it listens on under.  The
@@ -122,19 +116,25 @@ def expand_schema(abbreviations: dict[str, str] | None = None) -> dict[str, str]
     return dict(abbreviations or ABBREVIATIONS)
 
 
+#: the key of one ledger of the registry: the identity of a plain payload or
+#: the topic an aggregate (``device``) payload arrived on
+ComponentKey = tuple[str, str | None, str]
+LedgerKey = ComponentKey | tuple[Literal["device"], str]
+
+
 class DiscoveryRegistry:
     """Remember the discovery payloads of one hub."""
 
     def __init__(self) -> None:
         """Initialize the registry."""
-        # (component, node_id, object_id) -> {unique_id -> (config, hash)}
-        self.discovered: dict[
-            tuple[str, str | None, str], dict[str, dict[str, Any]]
-        ] = {}
+        # a ledger is keyed either by (component, node_id, object_id) or, for
+        # the components of an aggregate payload, by ("device", topic); the
+        # entries of a ledger are keyed by the bookkeeping key of a component
+        self.discovered: dict[LedgerKey, dict[str, dict[str, Any]]] = {}
         # availability topic -> availability state (latest retained message)
         self.availability: dict[str, bool] = {}
-        # discovery hash -> the topics currently publishing that hash
-        self.discovery_info_for_hash: dict[str, set[str]] = {}
+        # discovery hash -> the ledgers currently publishing that hash
+        self.discovery_info_for_hash: dict[str, set[LedgerKey]] = {}
 
 
 class MultiMqttDiscovery:
@@ -614,9 +614,9 @@ class MultiMqttDiscovery:
             # an older version of this module has neither stored, so both are
             # recomputed from what the entry does remember.
             recorded_add_hash = old_config.get(CONF_DISCOVERY_HASH) or _discovery_hash(
-                (platform, old_entry.get("node_id"), old_entry.get("object_id")),
+                _identity_of(old_entry, platform),
                 old_identity,
-                old_entry.get("topic", topic),
+                str(old_entry.get("topic", topic)),
             )
             self._dispatch(
                 platform,
@@ -637,9 +637,9 @@ class MultiMqttDiscovery:
                 old_entry.get("topic_part_hash")
                 or old_config.get("_payload_part_hash")
                 or _discovery_hash(
-                    (platform, old_entry.get("node_id"), old_entry.get("object_id")),
+                    _identity_of(old_entry, platform),
                     None,
-                    old_entry.get("topic", topic),
+                    str(old_entry.get("topic", topic)),
                 )
             )
             for stale_hash in (str(recorded_add_hash), str(recorded_topic_hash)):
@@ -703,9 +703,9 @@ class MultiMqttDiscovery:
         components of one payload share their topic and must not share their
         hash.
         """
-        hash_key = (component, node_id, object_id)
+        identity = (component, node_id, object_id)
         if discovery_hash is None:
-            discovery_hash = _discovery_hash(hash_key, unique_id, topic)
+            discovery_hash = _discovery_hash(identity, unique_id, topic)
         book_key = unique_id if registry_id is None else registry_id
         extra_hashes = [
             extra_hash
@@ -722,12 +722,14 @@ class MultiMqttDiscovery:
             # forget the payload before the listeners run: a listener that asks
             # the hub for the payloads it still knows must not get the one that
             # was just retracted, because the platform of a late loaded entity
-            # would re-create the entity that is being removed
-            for ledger in (
-                (component, node_id, object_id),
-                ("device", topic),
-            ):
-                self._registry.discovered.get(ledger, {}).pop(book_key, None)
+            # would re-create the entity that is being removed.  A removal that
+            # names no identity of its own is booked by the hash the entity of
+            # the payload answers to, which is what the ledger remembers.
+            device_ledger: LedgerKey = ("device", topic)
+            for ledger in (identity, device_ledger):
+                self._registry.discovered.get(ledger, {}).pop(
+                    book_key or discovery_hash, None
+                )
             self._registry.discovery_info_for_hash.pop(discovery_hash, None)
             async_dispatcher_send(
                 self.hass,
@@ -747,7 +749,7 @@ class MultiMqttDiscovery:
         # component, because the payload of the next update does not have to name
         # the platform of a component the same way twice; every other payload is
         # accounted for by its own identity.
-        ledger_key = hash_key if registry_id is None else ("device", topic)
+        ledger_key: LedgerKey = identity if registry_id is None else ("device", topic)
         # A component of a device payload is booked by the update routine of the
         # payload itself, which knows which components the payload still carries;
         # only a plain payload books its single component here.
@@ -766,7 +768,7 @@ class MultiMqttDiscovery:
             old_hash = old_entry.get("config", {}).get(CONF_DISCOVERY_HASH)
             if old_hash and old_hash != discovery_hash:
                 self._registry.discovery_info_for_hash.pop(old_hash, None)
-        ledger[book_key or discovery_hash] = entry
+        ledger[str(book_key or discovery_hash)] = entry
         self._registry.discovered[ledger_key] = ledger
         self._registry.discovery_info_for_hash.setdefault(discovery_hash, set()).add(
             ledger_key
@@ -802,9 +804,7 @@ class MultiMqttDiscovery:
                 payloads[str(config["discovery_hash"])] = enriched
         return payloads
 
-    def _remove_all(
-        self, hash_key: tuple[str, str | None, str], topic: str | None = None
-    ) -> None:
+    def _remove_all(self, hash_key: LedgerKey, topic: str | None = None) -> None:
         """Remove every component of one discovery topic.
 
         The ledger of a device payload and the ledger of a plain payload are two
@@ -929,6 +929,15 @@ def _expand_section(section: dict[str, Any], abbreviations: dict[str, str]) -> N
     for short, long_key in abbreviations.items():
         if short in section:
             section.setdefault(long_key, section.pop(short))
+
+
+def _identity_of(entry: Mapping[str, Any], component: str) -> ComponentKey:
+    """Return the identity a ledger entry remembers for one component."""
+    return (
+        component,
+        entry.get("node_id"),
+        str(entry.get("object_id") or ""),
+    )
 
 
 def _discovery_hash(
