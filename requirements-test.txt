@@ -6,13 +6,35 @@
 # test dependencies, so they are spelled out here rather than installed by a
 # constraint file.
 #
-# The integration has also been exercised against 2025.11.x on Linux, where
-# the newest harness works; the newest core's pytest plugin hangs on Windows,
-# so a second matrix leg for it is a known gap rather than a passing gate
-# (see README, "Development and tests").
+# The suite is gated against three further releases as well, each installed by
+# a single command, and each of them brings its own pytest, harness and tool
+# versions with it, so they are not pinned here:
+#
+#   python -m pip install 'pytest-homeassistant-custom-component==0.13.296' websockets PyTurboJPEG   # HA 2025.11.2
+#   python -m pip install 'pytest-homeassistant-custom-component==0.13.298' websockets PyTurboJPEG   # HA 2025.12.0
+#   python -m pip install 'pytest-homeassistant-custom-component==0.13.316' websockets PyTurboJPEG   # HA 2026.2.3
+#
+# ``websockets`` is needed by the harness of those releases (Home Assistant
+# itself stopped depending on it), and ``PyTurboJPEG`` because their
+# ``homeassistant.components.camera`` imports ``turbojpeg`` at module level --
+# which is a dependency of the test host, not of this integration: a real Home
+# Assistant provides both, and a camera platform that cannot load the native
+# library only logs a warning.  It is installed unpinned on purpose: the local
+# broker case runs the WebSocket hub against whatever copy the environment has,
+# which is what the integration asks for as well -- ``websockets>=13.1``, no upper
+# bound, so a Home Assistant carrying its own copy of the package is not forced
+# to replace it.  13.1 is the floor every gated Home Assistant carries in its own
+# ``package_constraints.txt`` -- 2025.1.4 constrains the package to ``>=13.1`` and
+# 2025.11 on to ``>=15.0.1``, and ``>=13.1`` accepts both -- so a host neither has to
+# move its copy downwards for us nor is forced to replace it.  Those numbers are read
+# off the wheels and the release tags by ``tests/core_constraints.py`` and asserted by
+# ``tests/test_core_contract.py`` rather than quoted here from memory.  Our paho
+# WebSocket transport was exercised on a wider range still -- 12.0 connected against
+# the local broker as well -- so the bound is a conservative floor taken from Home
+# Assistant rather than a measured compatibility minimum.
 homeassistant==2025.1.4
 paho-mqtt==2.2.0
-websockets==17.4
+websockets>=13.1
 voluptuous==0.15.2
 # The test harness of Home Assistant, and the exact versions of the test tools
 # it was released against (pytest-homeassistant-custom-component 0.13.205).

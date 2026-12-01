@@ -240,10 +240,12 @@ def selector_policy() -> Any:
         return getattr(asyncio, "DefaultEventLoopPolicy")()  # noqa: B009
 
     # the Windows-only spelling of the stubs is read through ``getattr`` for
-    # the same reason the two other Windows names in this module are.
+    # the same reason the two other Windows names in this module are.  Local
+    # classes cannot be typed through such a dynamic base, so both type
+    # checkers are told to look past the subclass statement itself.
     selector_policy = getattr(asyncio, "WindowsSelectorEventLoopPolicy")  # noqa: B009
 
-    class SelectorAsDefault(selector_policy):
+    class SelectorAsDefault(selector_policy):  # type: ignore[valid-type]
         """Selector loop policy masquerading as the proactor default."""
 
     policy = SelectorAsDefault()

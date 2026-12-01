@@ -49,6 +49,10 @@ tests/tmp_*/
 # repository content.  Root-anchored, see the note above.
 /_*
 /_*/
+
+# The cache of constraint lines read from the Home Assistant tags, so an offline run
+# states the same fact.  Derived from upstream and rebuilt on demand, never content.
+/_core_constraints_cache.json
 *.log
 *.diff
 *.patch
