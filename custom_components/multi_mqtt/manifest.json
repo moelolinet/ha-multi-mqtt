@@ -1,20 +1,20 @@
 {
-  "documentation": "https://github.com/moelolinet/ha-multi-mqtt",
+  "domain": "multi_mqtt",
+  "name": "Multi MQTT",
   "codeowners": [
-    "moelolinet"
+    "@moelolinet"
   ],
-  "iot_class": "local_push",
   "config_flow": true,
+  "dependencies": [
+    "network"
+  ],
+  "documentation": "https://github.com/moelolinet/ha-multi-mqtt",
   "integration_type": "hub",
+  "iot_class": "local_push",
   "issue_tracker": "https://github.com/moelolinet/ha-multi-mqtt/issues",
   "requirements": [
     "paho-mqtt==2.2.0",
     "websockets==17.4"
   ],
-  "name": "Multi MQTT",
-  "version": "0.1.0",
-  "domain": "multi_mqtt",
-  "dependencies": [
-    "network"
-  ]
+  "version": "0.1.0"
 }

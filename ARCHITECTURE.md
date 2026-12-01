@@ -38,7 +38,7 @@ config entry == one broker connection == one **hub**. Nothing is imported from
 `entry.runtime_data` holds a `MultiMqttHub`. Helpers:
 
 ```python
-hub = get_hub(hass, entry)      # raises MqttUnavailableError when not set up
+hub = get_hub(hass, entry)  # raises MqttUnavailableError when not set up
 ```
 
 `MultiMqttHub` public surface (already implemented in `hub.py`):
@@ -160,8 +160,8 @@ Both live in ``entity.py``; platform modules import them from
 Per hub, two dispatcher signals (already in `const.py`):
 
 ```python
-SIGNAL_DISCOVERY_UPDATE.format(hub_id=hub.hub_id)   # payload: (platform, config)
-SIGNAL_DISCOVERY_REMOVE.format(hub_id=hub.hub_id)   # payload: (platform, discovery_hash)
+SIGNAL_DISCOVERY_UPDATE.format(hub_id=hub.hub_id)  # payload: (platform, config)
+SIGNAL_DISCOVERY_REMOVE.format(hub_id=hub.hub_id)  # payload: (platform, discovery_hash)
 SIGNAL_HUB_STATE_CHANGED.format(hub_id=hub.hub_id)  # payload: (connected, error)
 ```
 
@@ -232,12 +232,12 @@ Every hub creates a `binary_sensor` "connected" diagnostic entity in
   `dependencies`, `iot_class`, `requirements`).  The minimum supported core
   release is declared once, in `hacs.json`, because that is the file HACS
   reads.
-- The `codeowners` list is the bare GitHub handle, the spelling every
-  HACS-published repository uses and the one the official hassfest action
-  validates.  The `codeowners` plugin of a *Core* checkout complains about
-  it -- it composes Core's own CODEOWNERS file and wants the `@` prefix that
-  file needs -- which is the one finding a local hassfest run against a Core
-  clone is expected to report for this integration.
+- `codeowners` carries the `@`-prefixed GitHub handle.  That is the spelling the
+  `codeowners` plugin of a Core checkout demands (it composes Core's own
+  CODEOWNERS file, where the prefix is mandatory) and the one the official
+  hassfest action and HACS both accept, so a local hassfest run against a Core
+  clone exits 0.  The manifest keys are sorted the way the `manifest` plugin
+  wants them: `domain`, `name`, then alphabetical order.
 - `.github/workflows/validate.yml` is the gate that runs on every push: HACS
   validation, the official hassfest action, and the lint/test matrix (ruff,
   pyright, mypy, bandit, pytest against a Mosquitto service container, with
