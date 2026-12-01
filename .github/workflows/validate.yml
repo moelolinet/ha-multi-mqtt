@@ -1,4 +1,3 @@
-<workflow>
 name: HACS / hassfest validation
 
 on:
