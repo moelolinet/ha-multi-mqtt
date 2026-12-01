@@ -1,0 +1,10 @@
+* text=auto eol=lf
+
+# Every tracked text file is stored with unix line endings; the checkouts on
+# any platform get LF as well, so a tool run cannot flip the whole tree.
+*.png binary
+*.jpg binary
+*.ico binary
+*.whl binary
+*.zip binary
+*.gz binary

@@ -20,6 +20,9 @@ dist/
 build/
 *.egg-info/
 
+# Wheels and installers parked locally while a venv is rebuilt.
+*.whl
+
 # The local Mosquitto used as the developer test broker, and the installer.
 tools/
 mosquitto-install.exe
@@ -38,3 +41,11 @@ tests/tmp_*/
 
 # The hassfest sandbox directory, recreated by every run.
 .hass-config/
+
+# Key material is never repository content.  The throwaway fixtures under
+# tests/ are tracked on purpose; the .gitignore next to each of them re-allows
+# its own files, which keeps a developer's own certificate dumps out of the
+# tree while the suite stays reproducible from a clean clone.
+*.pem
+*.key
+*.crt
