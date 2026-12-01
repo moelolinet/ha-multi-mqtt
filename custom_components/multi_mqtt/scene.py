@@ -41,6 +41,8 @@ from .entity import (
     discovery_service_existing_entities,
     get_hub,
     make_discovery_schema,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_subscribe_topic,
 )
@@ -136,7 +138,7 @@ class MqttScene(MultiMqttPlatformEntity, Scene):
     @callback
     def _state_message_received(self, msg: MessageData) -> None:
         """Handle the ``SCENE_ON`` / ``SCENE_OFF`` announcement of the scene."""
-        rendered = self._scene_state.async_render_with_possible_json_value(msg.payload)
+        rendered = render_value_or_none(self._scene_state, msg.payload)
         payload = "" if rendered is None else str(rendered)
         if not payload.strip():
             _LOGGER.debug(
@@ -178,7 +180,7 @@ class MqttScene(MultiMqttPlatformEntity, Scene):
             }
         else:
             payload = kwargs or None
-        rendered = self._command_template.async_render(payload)
+        rendered = render_command_or_none(self._command_template, payload)
         await self.async_publish_with_config(self._config[CONF_COMMAND_TOPIC], rendered)
 
 

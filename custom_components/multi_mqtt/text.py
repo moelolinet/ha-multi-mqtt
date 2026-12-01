@@ -47,6 +47,8 @@ from .entity import (
     discovery_service_existing_entities,
     get_hub,
     make_discovery_schema,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_subscribe_topic,
 )
@@ -154,9 +156,7 @@ class MqttTextEntity(MultiMqttPlatformEntity, TextEntity):
     @callback
     def _handle_state_message_received(self, msg: MessageData) -> None:
         """Update the value from one incoming state message."""
-        rendered = self._value_template.async_render_with_possible_json_value(
-            msg.payload
-        )
+        rendered = render_value_or_none(self._value_template, msg.payload)
         payload = "" if rendered is None else str(rendered)
         if check_state_too_long(_LOGGER, payload, self.entity_id, msg):
             return
@@ -172,7 +172,7 @@ class MqttTextEntity(MultiMqttPlatformEntity, TextEntity):
 
     async def async_set_value(self, value: str) -> None:
         """Publish the new text to the command topic."""
-        payload = self._command_template.async_render(value)
+        payload = render_command_or_none(self._command_template, value)
         await self.async_publish_with_config(self._config[CONF_COMMAND_TOPIC], payload)
         if self._optimistic:
             self._attr_native_value = value

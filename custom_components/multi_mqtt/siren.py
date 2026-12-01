@@ -58,6 +58,7 @@ from .entity import (
     cv,
     make_discovery_schema,
     payload_to_float,
+    render_command_or_none,
     valid_publish_topic,
     valid_qos_schema,
     valid_subscribe_topic,
@@ -447,7 +448,7 @@ class MqttSiren(MultiMqttPlatformEntity, SirenEntity):
         `volume`, `duration`) as variables; without a template the fields are
         published as a JSON object.
         """
-        rendered = self._command_template.async_render(payload, payload)
+        rendered = render_command_or_none(self._command_template, payload, payload)
         if rendered is payload:
             return json.dumps(payload, ensure_ascii=False)
         return rendered

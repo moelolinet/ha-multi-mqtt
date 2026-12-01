@@ -41,6 +41,7 @@ from .entity import (
     discovery_service_existing_entities,
     get_hub,
     make_discovery_schema,
+    render_value_or_none,
     valid_subscribe_topic,
     write_state_request,
 )
@@ -161,7 +162,9 @@ class MqttImage(MultiMqttPlatformEntity, ImageEntity):
                 )
                 self._last_image = None
             elif CONF_IMAGE_ENCODING in self._config:
-                self._last_image = b64decode(raw)
+                # A message without a payload names no image at all; the base64
+                # of nothing is an empty body, which the platform rejects below.
+                self._last_image = b64decode(raw or b"")
             else:
                 if TYPE_CHECKING:
                     assert isinstance(raw, bytes)
@@ -178,9 +181,7 @@ class MqttImage(MultiMqttPlatformEntity, ImageEntity):
     def _image_from_url_request_received(self, msg: MessageData) -> None:
         """Handle one image URL received on ``url_topic``."""
         try:
-            rendered = self._url_template.async_render_with_possible_json_value(
-                msg.payload
-            )
+            rendered = render_value_or_none(self._url_template, msg.payload)
             self._attr_image_url = cv.url(str(rendered))
             # Only a rendered template that is a usable URL refreshes the image;
             # an invalid URL keeps the previous image and its timestamp.

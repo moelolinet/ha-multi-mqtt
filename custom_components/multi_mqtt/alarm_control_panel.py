@@ -56,6 +56,8 @@ from .entity import (
     cv,
     make_discovery_schema,
     parse_json_dict,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_subscribe_topic,
 )
@@ -464,9 +466,7 @@ class MqttAlarmControlPanel(MultiMqttPlatformEntity, AlarmControlPanelEntity):
                     JSON_COMMAND_KEYS,
                 )
         else:
-            rendered = self._state_template.async_render_with_possible_json_value(
-                text, None
-            )
+            rendered = render_value_or_none(self._state_template, text, None)
             if rendered is None:
                 return
             state = str(rendered)
@@ -515,7 +515,9 @@ class MqttAlarmControlPanel(MultiMqttPlatformEntity, AlarmControlPanelEntity):
             ATTR_ATTR: dict(self._attr_extra_state_attributes),
             ATTR_CHANGE_CODE: self._code or "",
         }
-        payload = self._command_template.async_render(action, variables=variables)
+        payload = render_command_or_none(
+            self._command_template, action, variables=variables
+        )
         await self.async_publish(
             str(command_topic),
             payload,

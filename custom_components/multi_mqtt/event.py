@@ -48,6 +48,7 @@ from .entity import (
     async_setup_platform_yaml,
     cv,
     make_discovery_schema,
+    render_value_or_none,
     valid_qos_schema,
     valid_subscribe_topic,
 )
@@ -163,9 +164,7 @@ class MqttEvent(MultiMqttPlatformEntity, EventEntity):
     @callback
     def _message_received(self, msg: MessageData) -> None:
         """Trigger the configured event for one incoming payload."""
-        rendered = self._value_template.async_render_with_possible_json_value(
-            msg.payload, None
-        )
+        rendered = render_value_or_none(self._value_template, msg.payload, None)
         if rendered is None or str(rendered) == "":
             _LOGGER.debug("Ignoring empty payload on event topic '%s'", msg.topic)
             return

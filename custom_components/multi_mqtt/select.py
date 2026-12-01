@@ -40,6 +40,8 @@ from .entity import (
     discovery_service_existing_entities,
     get_hub,
     make_discovery_schema,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_subscribe_topic,
 )
@@ -125,9 +127,7 @@ class MqttSelect(MultiMqttPlatformEntity, SelectEntity, RestoreEntity):
     @callback
     def _message_received(self, msg: MessageData) -> None:
         """Update the selected option from one incoming state message."""
-        rendered = self._value_template.async_render_with_possible_json_value(
-            msg.payload
-        )
+        rendered = render_value_or_none(self._value_template, msg.payload)
         payload = "" if rendered is None else str(rendered)
         if not payload.strip():
             _LOGGER.debug(
@@ -167,7 +167,7 @@ class MqttSelect(MultiMqttPlatformEntity, SelectEntity, RestoreEntity):
 
     async def async_select_option(self, option: str) -> None:
         """Publish the new selection to the command topic."""
-        payload = self._command_template.async_render(option)
+        payload = render_command_or_none(self._command_template, option)
         if self._attr_assumed_state:
             self._attr_current_option = option
             self.async_write_ha_state()

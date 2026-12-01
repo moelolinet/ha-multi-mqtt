@@ -39,6 +39,7 @@ from .entity import (
     async_setup_platform_yaml,
     cv,
     make_discovery_schema,
+    render_command_or_none,
     valid_publish_topic,
     valid_qos_schema,
 )
@@ -137,7 +138,9 @@ class MqttNotify(MultiMqttPlatformEntity, NotifyEntity):
             "target": None,
         }
         try:
-            rendered = self._command_template.async_render(message, variables)
+            rendered = render_command_or_none(
+                self._command_template, message, variables
+            )
         except MqttValueTemplateError as err:
             _LOGGER.warning("%s", err)
             return

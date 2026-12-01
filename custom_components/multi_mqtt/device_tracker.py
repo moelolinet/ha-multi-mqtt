@@ -47,6 +47,7 @@ from .entity import (
     check_state_too_long,
     cv,
     make_discovery_schema,
+    render_value_or_none,
     valid_qos_schema,
     valid_subscribe_topic,
 )
@@ -297,9 +298,7 @@ class MqttDeviceTracker(MultiMqttPlatformEntity, TrackerEntity):
         """Handle one message received on the (single) topic of the tracker."""
         if msg.payload is None:
             return
-        rendered = self._value_template.async_render_with_possible_json_value(
-            msg.payload, None
-        )
+        rendered = render_value_or_none(self._value_template, msg.payload, None)
         if rendered is None:
             return
         if isinstance(rendered, bytes):
@@ -359,9 +358,7 @@ class MqttDeviceTracker(MultiMqttPlatformEntity, TrackerEntity):
         """Merge the ``attr_template`` payload into the extra state attributes."""
         if self._attributes_template is None:
             return
-        attributes = self._attributes_template.async_render_with_possible_json_value(
-            rendered, None
-        )
+        attributes = render_value_or_none(self._attributes_template, rendered, None)
         if attributes is None:
             return
         if not (parsed := _as_dict(attributes)):

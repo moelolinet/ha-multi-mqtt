@@ -48,6 +48,7 @@ from .entity import (
     cv,
     make_discovery_schema,
     parse_datetime_payload,
+    render_value_or_none,
     valid_subscribe_topic,
 )
 
@@ -188,9 +189,7 @@ class MqttSensor(MultiMqttPlatformEntity, RestoreSensor, SensorEntity):
     @callback
     def _state_message_received(self, msg: MessageData) -> None:
         """Update the sensor state from one incoming message."""
-        rendered = self._value_template.async_render_with_possible_json_value(
-            msg.payload, None
-        )
+        rendered = render_value_or_none(self._value_template, msg.payload, None)
         if rendered is None:
             return
         value = str(rendered)

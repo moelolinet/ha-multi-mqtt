@@ -41,6 +41,7 @@ from .entity import (
     async_setup_platform_entry,
     async_setup_platform_yaml,
     make_discovery_schema,
+    render_command_or_none,
     valid_publish_topic,
 )
 
@@ -131,7 +132,7 @@ class MqttButton(MultiMqttPlatformEntity, ButtonEntity):
                 CONF_COMMAND_TOPIC,
             )
             return
-        payload = self._command_template.async_render(self._payload_press)
+        payload = render_command_or_none(self._command_template, self._payload_press)
         await self.async_publish(
             str(command_topic),
             payload,

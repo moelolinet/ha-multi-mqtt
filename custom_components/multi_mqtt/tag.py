@@ -43,8 +43,13 @@ from .const import (
     SIGNAL_DISCOVERY_UPDATE,
 )
 from .discovery import existing_discovery_payloads
-from .entity import MqttValueTemplate, device_info_from_specifications
+from .entity import (
+    MqttValueTemplate,
+    device_info_from_specifications,
+    render_value_or_none,
+)
 from .hub import MultiMqttHub
+from .voluptuous_compat import humanize_error
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -219,9 +224,7 @@ class MultiMqttTagScanner:
         text = payload.decode("utf-8", "replace")
         if self.payload_value is not None and text != self.payload_value:
             return
-        rendered = self._value_template.async_render_with_possible_json_value(
-            text, None
-        )
+        rendered = render_value_or_none(self._value_template, text, None)
         if rendered is None or rendered == "":
             return
         self.hass.async_create_task(self._async_scan(str(rendered)))
@@ -396,7 +399,7 @@ async def _async_add_scanner(
         _LOGGER.warning(
             "Invalid multi_mqtt tag configuration %s: %s",
             config,
-            vol.humanize_error(dict(config), err),
+            humanize_error(dict(config), err),
         )
         return
     # A payload that already has a scanner is applied to that scanner, even

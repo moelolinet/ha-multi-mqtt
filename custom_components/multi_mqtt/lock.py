@@ -56,6 +56,8 @@ from .entity import (
     check_state_too_long,
     make_discovery_schema,
     parse_json_dict,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_subscribe_topic,
     write_state_request,
@@ -244,9 +246,7 @@ class MqttLock(MultiMqttPlatformEntity, RestoreEntity, LockEntity):
     def _state_message_received(self, msg: MessageData) -> None:
         """Update the lock from one incoming state message."""
         try:
-            rendered = self._value_template.async_render_with_possible_json_value(
-                msg.payload, None
-            )
+            rendered = render_value_or_none(self._value_template, msg.payload, None)
         except MqttValueTemplateError as err:
             _LOGGER.warning("%s", err)
             return
@@ -337,8 +337,8 @@ class MqttLock(MultiMqttPlatformEntity, RestoreEntity, LockEntity):
             error = f"Lock {self.entity_id} has no {CONF_COMMAND_TOPIC} configured"
             raise HomeAssistantError(error)
         variables: dict[str, Any] = {ATTR_CODE: kwargs.get(ATTR_CODE) or ""}
-        payload = self._command_template.async_render(
-            self._payloads[payload_key], variables
+        payload = render_command_or_none(
+            self._command_template, self._payloads[payload_key], variables
         )
         await self.async_publish(
             str(command_topic),

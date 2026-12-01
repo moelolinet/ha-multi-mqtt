@@ -42,6 +42,7 @@ from .entity import (
     check_state_too_long,
     cv,
     make_discovery_schema,
+    render_value_or_none,
     valid_qos_schema,
     valid_subscribe_topic,
 )
@@ -125,9 +126,7 @@ class MqttBinarySensor(MultiMqttPlatformEntity, BinarySensorEntity, RestoreEntit
     @callback
     def _state_message_received(self, msg: MessageData) -> None:
         """Update the state from one incoming state message."""
-        rendered = self._value_template.async_render_with_possible_json_value(
-            msg.payload, None
-        )
+        rendered = render_value_or_none(self._value_template, msg.payload, None)
         if rendered is None:
             return
         value = str(rendered)

@@ -53,6 +53,8 @@ from .entity import (
     discovery_service_existing_entities,
     get_hub,
     make_discovery_schema,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_subscribe_topic,
 )
@@ -160,9 +162,7 @@ class MqttNumber(MultiMqttPlatformEntity, RestoreNumber, number.NumberEntity):
     @callback
     def _message_received(self, msg: MessageData) -> None:
         """Update the value from one incoming state message."""
-        rendered = self._value_template.async_render_with_possible_json_value(
-            msg.payload
-        )
+        rendered = render_value_or_none(self._value_template, msg.payload)
         payload = "" if rendered is None else str(rendered)
         if not payload.strip():
             _LOGGER.debug("Ignoring empty state update from '%s'", msg.topic)
@@ -212,7 +212,7 @@ class MqttNumber(MultiMqttPlatformEntity, RestoreNumber, number.NumberEntity):
         current_number: int | float = value
         if value.is_integer():
             current_number = int(value)
-        payload = self._command_template.async_render(current_number)
+        payload = render_command_or_none(self._command_template, current_number)
         if self._attr_assumed_state:
             self._attr_native_value = current_number
             self.async_write_ha_state()

@@ -62,6 +62,8 @@ from .entity import (
     make_discovery_schema,
     parse_json_dict,
     payload_to_optional_bool,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_subscribe_topic,
     write_state_request,
@@ -181,9 +183,7 @@ class MqttSwitch(MultiMqttPlatformEntity, RestoreEntity, SwitchEntity):
     def _state_message_received(self, msg: MessageData) -> None:
         """Update the switch from one incoming state message."""
         try:
-            rendered = self._value_template.async_render_with_possible_json_value(
-                msg.payload, None
-            )
+            rendered = render_value_or_none(self._value_template, msg.payload, None)
         except MqttValueTemplateError as err:
             _LOGGER.warning("%s", err)
             return
@@ -265,7 +265,7 @@ class MqttSwitch(MultiMqttPlatformEntity, RestoreEntity, SwitchEntity):
             error = f"Switch {self.entity_id} has no {CONF_COMMAND_TOPIC} configured"
             raise HomeAssistantError(error)
         key = CONF_PAYLOAD_ON if turn_on else CONF_PAYLOAD_OFF
-        payload = self._command_template.async_render(self._payloads[key])
+        payload = render_command_or_none(self._command_template, self._payloads[key])
         await self.async_publish(
             str(command_topic),
             payload,

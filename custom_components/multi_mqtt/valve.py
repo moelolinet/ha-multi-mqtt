@@ -50,6 +50,8 @@ from .entity import (
     cv,
     make_discovery_schema,
     payload_to_int,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_qos_schema,
     valid_subscribe_topic,
@@ -241,9 +243,7 @@ class MqttValve(MultiMqttPlatformEntity, RestoreEntity, ValveEntity):
     @callback
     def _state_message_received(self, msg: MessageData) -> None:
         """Update the open/close state from the ``state_topic`` payload."""
-        rendered = self._value_template.async_render_with_possible_json_value(
-            msg.payload, None
-        )
+        rendered = render_value_or_none(self._value_template, msg.payload, None)
         if rendered is None:
             return
         value = "" if isinstance(rendered, bytes) else str(rendered).strip()
@@ -333,7 +333,7 @@ class MqttValve(MultiMqttPlatformEntity, RestoreEntity, ValveEntity):
     async def _async_publish(self, payload: Any) -> None:
         """Publish one rendered command payload to the command topic."""
         topic: str = self._config[CONF_COMMAND_TOPIC]
-        rendered = self._command_template.async_render(payload)
+        rendered = render_command_or_none(self._command_template, payload)
         await self.hub.async_publish(
             topic,
             rendered,
@@ -401,7 +401,7 @@ class MqttValve(MultiMqttPlatformEntity, RestoreEntity, ValveEntity):
     async def _async_publish_position(self, position: int) -> None:
         """Publish *position* to ``set_position_topic``."""
         topic: str = self._config[CONF_SET_POSITION_TOPIC]
-        rendered = self._position_template.async_render(position)
+        rendered = render_command_or_none(self._position_template, position)
         await self.hub.async_publish(
             topic,
             rendered,

@@ -43,6 +43,8 @@ from .entity import (
     discovery_service_existing_entities,
     get_hub,
     make_discovery_schema,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_subscribe_topic,
 )
@@ -206,9 +208,7 @@ class MqttUpdate(MultiMqttPlatformEntity, UpdateEntity):
     @callback
     def _handle_state_message_received(self, msg: MessageData) -> None:
         """Update the state from one incoming state message."""
-        payload = self._value_template.async_render_with_possible_json_value(
-            msg.payload
-        )
+        payload = render_value_or_none(self._value_template, msg.payload)
         if not payload or payload == PAYLOAD_EMPTY_JSON:
             _LOGGER.debug(
                 "Ignoring empty payload '%s' after rendering for topic %s",
@@ -275,10 +275,8 @@ class MqttUpdate(MultiMqttPlatformEntity, UpdateEntity):
     @callback
     def _handle_latest_version_received(self, msg: MessageData) -> None:
         """Handle one latest version announcement."""
-        latest_version = (
-            self._latest_version_template.async_render_with_possible_json_value(
-                msg.payload
-            )
+        latest_version = render_value_or_none(
+            self._latest_version_template, msg.payload
         )
         if isinstance(latest_version, str) and latest_version != "":
             self._attr_latest_version = latest_version
@@ -309,8 +307,10 @@ class MqttUpdate(MultiMqttPlatformEntity, UpdateEntity):
         self, version: str | None, backup: bool, **kwargs: Any
     ) -> None:
         """Publish the install payload to the command topic."""
-        payload = self._command_template.async_render(
-            self._config[CONF_PAYLOAD_INSTALL], {"version": version, "backup": backup}
+        payload = render_command_or_none(
+            self._command_template,
+            self._config[CONF_PAYLOAD_INSTALL],
+            {"version": version, "backup": backup},
         )
         await self.async_publish_with_config(self._config[CONF_COMMAND_TOPIC], payload)
 

@@ -60,6 +60,8 @@ from .entity import (
     config_has_any,
     cv,
     make_discovery_schema,
+    render_command_or_none,
+    render_value_or_none,
     valid_publish_topic,
     valid_qos_schema,
     valid_subscribe_topic,
@@ -312,9 +314,9 @@ class MqttLawnMower(MultiMqttPlatformEntity, RestoreEntity, LawnMowerEntity):
         if activity is not None:
             self._attr_activity = activity
 
-    def _state_value(self, msg: MessageData, template: MqttValueTemplate) -> str:
+    def _state_value(self, msg: MessageData, template: MqttValueTemplate | None) -> str:
         """Render the plain text activity of a state topic message."""
-        rendered = template.async_render_with_possible_json_value(msg.payload, None)
+        rendered = render_value_or_none(template, msg.payload, None)
         if rendered is None:
             return ""
         if isinstance(rendered, bytes):
@@ -337,9 +339,7 @@ class MqttLawnMower(MultiMqttPlatformEntity, RestoreEntity, LawnMowerEntity):
     @callback
     def _status_message_received(self, msg: MessageData) -> None:
         """Update the activity from the JSON payload of ``status_topic``."""
-        payload = self._value_template.async_render_with_possible_json_value(
-            msg.payload, None
-        )
+        payload = render_value_or_none(self._value_template, msg.payload, None)
         if payload is None:
             return
         if isinstance(payload, bytes):
@@ -418,8 +418,8 @@ class MqttLawnMower(MultiMqttPlatformEntity, RestoreEntity, LawnMowerEntity):
             topic = str(self._config[CONF_COMMAND_TOPIC])
         if topic is None:
             return
-        template = self._command_templates.get(feature) or self._command_template
-        rendered = template.async_render(payload)
+        renderer = self._command_templates.get(feature) or self._command_template
+        rendered = render_command_or_none(renderer, payload)
         await self.hub.async_publish(
             topic,
             rendered,
