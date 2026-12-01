@@ -1,3 +1,73 @@
+# ---------------------------------------------------------------------------
+# Repository rules
+#
+# This integration keeps its own scratch layout, so the rules below are
+# deliberate and ordered: the negations in tests/tls/.gitignore and
+# tests/ci/mosquitto/.gitignore re-allow exactly the throwaway fixtures the
+# test suite needs, and the scratch paths are anchored at the repository root
+# so that real package files are never matched by accident.
+# ---------------------------------------------------------------------------
+
+# Byte-compiled / optimised sources.
+__pycache__/
+*.py[cod]
+
+# Virtual environments created by the tooling guide (.venv313, .venv-hf, ...).
+.venv*/
+
+# Test and tooling caches.
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Local environment and secret material.
+.env
+
+# Editors.
+.idea/
+.vscode/
+
+# Build artefacts.
+dist/
+build/
+*.egg-info/
+
+# Wheels and installers parked locally while a venv is rebuilt.
+*.whl
+mosquitto-install.exe
+
+# The local Mosquitto used as the developer test broker.
+tools/
+
+# Scratch directories the test suite leaves behind.
+tests/tmp_*/
+
+# Agent scratch: captured logs, diffs, patches and round reports are never
+# repository content.  Root-anchored, see the note above.
+/_*
+/_*/
+*.log
+*.diff
+*.patch
+
+# The hassfest sandbox directory, recreated by every run.
+.hass-config/
+
+# Key material is never repository content.  The throwaway fixtures under
+# tests/ are tracked on purpose; the .gitignore next to each of them re-allows
+# its own files, which keeps a developer's own certificate dumps out of the
+# tree while the suite stays reproducible from a clean clone.
+*.pem
+*.key
+*.crt
+
+# ---------------------------------------------------------------------------
+# GitHub Python template (broader names than the rules above)
+# ---------------------------------------------------------------------------
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
