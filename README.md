@@ -204,15 +204,20 @@ Two platform notes, both recorded honestly rather than hidden:
 The public broker test (`tests/test_broker_emqx.py`) is opt-out via
 `MULTI_MQTT_SKIP_EMQX=1`. CI sets it: the CI run is hermetic and never depends
 on the internet, while the public broker case is exercised on a developer
-machine. One known deviation there: `broker.emqx.io` does not echo the retain
-flag back to the publisher the way the specification and Mosquitto do, and the
-test tolerates exactly that.
+machine. The host is `broker.emqx.io` by default and `MULTI_MQTT_EMQX_HOST`
+picks one of the regional services of the vendor when a resolver knows them.
+Two known deviations of that shared service are tolerated, and nothing else:
+it does not echo the retain flag back to the publisher the way the
+specification and Mosquitto do, and it can hand a copy of a state to a reader
+after it has been asked to forget that state, which the read of a retained
+message now answers only when the state repeats.
 
 ### Privacy and security notes
 
 - The integration talks only to the brokers you configure. The only external
-  address contacted by the test suite is the public EMQX test broker
-  `broker.emqx.io` (test payloads only — never send real data there).
+  address contacted by the test suite is a public EMQX test broker
+  (`broker.emqx.io` by default, see `MULTI_MQTT_EMQX_HOST`; test payloads only
+  — never send real data there).
 - TLS material for the tests (`tests/tls/`) is a throwaway self-signed
   certificate checked in on purpose; the generator is `tests/gen_cert.py`.
 - Passwords and certificate bodies are stored in the config entry, are never
@@ -333,11 +338,11 @@ data:
 
 ### 开发与测试
 
-见上文 English 一节。测试套件在本地无 broker 时会自动拉起 Mosquitto（`tests/broker.py`，仓库默认忽略 `tools/`）。公网 broker 冒烟测试可通过环境变量 `MULTI_MQTT_SKIP_EMQX=1` 跳过，CI 默认跳过，不依赖外网。
+见上文 English 一节。测试套件在本地无 broker 时会自动拉起 Mosquitto（`tests/broker.py`，仓库默认忽略 `tools/`）。公网 broker 冒烟测试可通过环境变量 `MULTI_MQTT_SKIP_EMQX=1` 跳过，CI 默认跳过，不依赖外网。默认地址为 `broker.emqx.io`，可用 `MULTI_MQTT_EMQX_HOST` 选择厂商的其他区域节点。该共享服务有两处已知偏差被测试明确容忍：回投保留消息时不清空 RETAIN 标志之外的字段、但会把 RETAIN 标志抹掉；以及被要求忘记某个状态后仍可能再交出一份该状态的副本（因此读取只有在状态重复时才成立）。
 
 ### 隐私与安全说明
 
-- 集成只与你配置的 broker 通信。测试套件唯一访问的外部地址是 EMQX 公共测试 broker `broker.emqx.io`（只发测试 payload——请勿向其发送真实数据）。
+- 集成只与你配置的 broker 通信。测试套件唯一访问的外部地址是 EMQX 公共测试 broker（默认 `broker.emqx.io`，可用 `MULTI_MQTT_EMQX_HOST` 选择区域；只发测试 payload——请勿向其发送真实数据）。
 - 测试用 TLS 材料（`tests/tls/`）是故意入库的一次性自签名证书，生成器为 `tests/gen_cert.py`。
 - 密码与证书正文保存在配置条目中，不写日志，在诊断信息中仅保留长度 + SHA-256 前缀指纹。
 

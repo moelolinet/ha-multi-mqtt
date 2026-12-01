@@ -241,7 +241,10 @@ Every hub creates a `binary_sensor` "connected" diagnostic entity in
 - `.github/workflows/validate.yml` is the gate that runs on every push: HACS
   validation, the official hassfest action, and the lint/test matrix (ruff,
   pyright, mypy, bandit, pytest against a Mosquitto service container, with
-  `MULTI_MQTT_SKIP_EMQX=1` so CI never depends on an internet broker).  The
+  `MULTI_MQTT_SKIP_EMQX=1` so CI never depends on an internet broker, which a
+  developer runs instead and which tolerates the two deviations the service is
+  known for: the cleared RETAIN flag of a retained copy and the copy of a
+  state it hands out after it was asked to forget that state).  The
   matrix has one leg today, against the pinned `2025.1.4`; a second leg for
   the newest release is the point at which this file would gain the
   HA_VERSION note the requirements file already points at.
