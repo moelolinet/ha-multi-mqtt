@@ -11,7 +11,7 @@ Assistant contributors).
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable
-from typing import Any
+from typing import Any, cast
 
 import voluptuous as vol
 
@@ -117,7 +117,8 @@ def multi_validate(
         if validator is None:
             validator = vol.Schema(models[selection])
             validators[selection] = validator
-        return validator(config)
+        # A sub schema validates a configuration dictionary and returns one.
+        return cast("dict[Any, Any]", validator(config))
 
     return validate
 

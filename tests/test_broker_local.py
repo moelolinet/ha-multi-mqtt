@@ -667,6 +667,19 @@ def _retained_of(
     return (None, False)
 
 
+def _reopen_filter(reader: dict[str, Any], topic: str, timeout: float) -> None:
+    """Ask an absent *topic* of the broker one more time, on the quiet.
+
+    The silence which ends an ask of an absence is not yet the proof of an
+    emptiness: the reader carries the filter only while an ask is open, so a
+    copy which was on its way through the internet while the filter stood
+    closed reached nobody.  The filter goes back up for one more copy of the
+    answer and comes down again without a publish of its own; what the broker
+    hands the reader now, and only that, is the state it holds.
+    """
+    _retained_of(reader, topic, timeout=timeout, by_flag=False)
+
+
 def _read_retained(
     reader: dict[str, Any],
     topic: str,
@@ -676,6 +689,7 @@ def _read_retained(
     timeout: float = 10.0,
     require_retain_flag: bool = True,
     live_reads: int = 0,
+    absence_reads: int = 1,
 ) -> Collector:
     """Require that the broker stores *payload*, or nothing, for *topic*.
 
@@ -704,10 +718,14 @@ def _read_retained(
     store does.  A tolerant read therefore reopens the filter *live_reads* times
     in a row and takes the last answer: a store that holds the state answers with
     it however often the filter goes back up, a store that holds none answers with
-    silence, and a copy of the moment is answered once.  An absence repeats that
-    round rather than judging it once: a service that is slow on the internet has
-    one more copy to hand out, never an endless supply of them, and a store that
-    was emptied keeps the silence it answered with.
+    silence, and a copy of the moment is answered once.  An absence is not judged
+    by one ask: a slow service hands out one more copy, never an endless supply of
+    them, and a store that was emptied keeps the silence it answered with, so
+    *absence_reads* says how often the silence of an emptiness has to repeat.  The
+    reader carries the filter only while an ask is open, so an ask which ends in
+    silence reopens the filter once more behind its own round: a copy which was on
+    its way while the filter stood closed is caught by that reopen, and an
+    emptiness which a clear never reached would answer like a store.
     """
     # The failure text of a round names the deliveries of that round, so the
     # first ask of it remembers where the round began.
@@ -731,14 +749,27 @@ def _read_retained(
                 republish=False,
                 by_flag=not tolerant,
             )
+            if payload is None and stored is not None:
+                # The reopen of an absence was answered: whatever the first ask
+                # of the round saw, the broker holds a copy of the topic still,
+                # and the round has nothing left to prove.  The retry publishes
+                # the emptiness again, which is what a shared service owes a
+                # clear it has been asked for.
+                break
         if payload is None:
             # An emptied topic is answered with silence, which carries no flag at
             # all.  A copy of the emptying that is still on its way answers one of
-            # the asks of a round, so the round of an absence is repeated: a store
-            # that has taken the emptying answers every round with silence, and a
-            # slow service only ever has one more copy left to hand out.
-            if stored is None and (reads == 1 or attempt > 0):
-                return reader["seen"][topic]
+            # the asks of a round, so an absence is answered for only by the
+            # silences behind it: a store that has taken the emptying answers with
+            # silence however often the filter goes back up, and a slow service
+            # only ever has one more copy left to hand out.  A silence ends with
+            # the filter closed, so the reopen of the last absence of a round both
+            # catches a copy still on its way and asks the store once more.
+            if stored is None:
+                if attempt + 1 >= max(absence_reads, 1):
+                    _reopen_filter(reader, topic, timeout)
+                    return reader["seen"][topic]
+                continue
         elif stored == payload and (retained or tolerant):
             return reader["seen"][topic]
         if attempt + 1 < attempts:
@@ -753,6 +784,8 @@ def _read_retained(
         reason = " (the copy arrived without the RETAIN flag)"
         if live_reads:
             reason += ", and the state did not repeat as the store of a broker does"
+    if payload is None and absence_reads > 1:
+        reason = f", and the emptiness did not repeat {absence_reads} times"
     raise AssertionError(
         f"the broker does not hold {payload!r} as a retained message "
         f"for {topic}{reason}: {_seen_since(reader, topic, since)!r}"
@@ -828,14 +861,16 @@ def _clear_retained(
     timeout: float = 10.0,
     require_retain_flag: bool = True,
     live_reads: int = 0,
+    absence_reads: int = 1,
 ) -> None:
     """Empty the retained message of *topic* and require that it is gone.
 
     A broker that has taken an empty retained message stores none at all, so the
     next subscriber of the filter receives nothing for it.  An absence cannot
     carry the RETAIN flag either way, so *require_retain_flag* only travels to the
-    read of a stored copy, and *timeout* and *live_reads* only widen that read for
-    a service that is not on the local network (see :func:`_read_retained`)."""
+    read of a stored copy, and *timeout*, *live_reads* and *absence_reads* only
+    widen the read of the state for a service that is not on the local network
+    (see :func:`_read_retained`)."""
     _publish_retained(reader, topic, b"", timeout=timeout)
     # The emptying of a store is a publish like any other, and a shared service
     # is still handing its copies out when the filter goes back up for the read,
@@ -849,6 +884,7 @@ def _clear_retained(
         timeout=timeout,
         require_retain_flag=require_retain_flag,
         live_reads=live_reads,
+        absence_reads=absence_reads,
     )
 
 

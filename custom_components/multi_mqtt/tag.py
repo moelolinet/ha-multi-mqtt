@@ -116,10 +116,12 @@ class MultiMqttTagScanner:
         self, hass: HomeAssistant, hub: MultiMqttHub, config: ConfigType
     ) -> None:
         """Initialise the scanner."""
-        validated = TAG_SCHEMA(dict(config))
+        validated: dict[str, Any] = TAG_SCHEMA(dict(config))  # type: ignore[assignment]
         self.hass = hass
         self.hub = hub
-        tag_topic = scanner_topic(config) or scanner_topic(validated)
+        tag_topic = scanner_topic(config) or scanner_topic(
+            cast("ConfigType", validated)
+        )
         if tag_topic is None:
             msg = "tag scanner configuration without a topic"
             raise vol.Invalid(msg)

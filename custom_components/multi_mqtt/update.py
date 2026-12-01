@@ -225,7 +225,9 @@ class MqttUpdate(MultiMqttPlatformEntity, UpdateEntity):
                     rendered_json_payload,
                     msg.topic,
                 )
-                json_payload = MQTT_JSON_UPDATE_SCHEMA(rendered_json_payload)
+                json_payload = MQTT_JSON_UPDATE_SCHEMA(  # type: ignore[assignment]
+                    rendered_json_payload
+                )
             else:
                 _LOGGER.debug(
                     "Non-dictionary JSON payload detected after processing"

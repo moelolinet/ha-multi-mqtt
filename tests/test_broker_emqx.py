@@ -6,10 +6,13 @@ The test publishes nothing it would mind losing and clears its retained
 messages at the end.
 
 This is the only place these tests talk to a host outside the local network,
-and the only real address they name is `broker.emqx.io` (the public test
-service of EMQX, https://www.emqx.com/en/mqtt/public-mqtt5-broker - please do
-not send real data to it).  CI does not run this file: the workflow starts its
-own Mosquitto instead and sets `MULTI_MQTT_SKIP_EMQX=1` (see
+and the only real address they name is a public test service of EMQX
+(https://www.emqx.com/en/mqtt/public-mqtt5-broker - please do not send real
+data to it).  The service is deployed region by region, those regions differ
+under a shared load, and a resolver does not necessarily know them all, so the
+host is a choice of the environment (see `EMQX_HOST`) and a report of a run
+says which region it measured.  CI does not run this file: the workflow
+starts its own Mosquitto instead and sets `MULTI_MQTT_SKIP_EMQX=1` (see
 `.github/workflows/validate.yml`).
 
 A failure of the network itself is not a failure of the integration: when the
@@ -56,11 +59,23 @@ from .test_broker_local import (  # noqa: F401  (the fixture imports re-export t
     ha_thread,
 )
 
-#: The public test broker of EMQX.  The port is the plain TCP one its
-#: documentation lists; the service answers anonymously and asks every client
-#: for an id of its own, which `_make_hub` gives it.
-EMQX_HOST = "broker.emqx.io"
-EMQX_PORT = 1883
+#: The public test broker of EMQX this suite reads.  The port is the plain TCP
+#: one its documentation lists; the service answers anonymously and asks every
+#: client for an id of its own, which `_make_hub` gives it.
+EMQX_HOST = os.environ.get("MULTI_MQTT_EMQX_HOST", "broker.emqx.io")
+EMQX_PORT = int(os.environ.get("MULTI_MQTT_EMQX_PORT", "1883"))
+
+# The regions the service is deployed in, for whoever reads a report of a run
+# and wants to know what the host of that report stands for.  The document at
+# the address of the module docstring names them, and it is where an operator
+# of a run reads which of them a host of that document belongs to: only the
+# plain `broker.emqx.io` answers from the resolver of this machine today.
+_EMQX_REGIONS: dict[str, str] = {
+    "broker.emqx.io": "Toronto",
+    "broker-de.emqx.io": "Frankfurt",
+    "broker-sg.emqx.io": "Singapore",
+    "broker-us.emqx.io": "Virginia",
+}
 
 #: how often the test dials the broker before it blames the service
 _CONNECT_ATTEMPTS = 2
@@ -74,8 +89,13 @@ _CONNECT_TIMEOUT = float(os.environ.get("MULTI_MQTT_EMQX_TIMEOUT", "45"))
 #: The value bounds one ask; the read of the helper still asks three times.
 _RETAINED_TIMEOUT = float(os.environ.get("MULTI_MQTT_EMQX_RETAINED_TIMEOUT", "30"))
 
-#: how often a tolerant read reopens the filter behind its first ask
-_LIVE_READS = int(os.environ.get("MULTI_MQTT_EMQX_LIVE_READS", "2"))
+#: how often a tolerant read reopens the filter behind its first ask, and how
+#: often an emptiness has to be answered with silence before the clear of the
+#: case counts as taken.  A shared service hands its copies out late, and one
+#: region of it has been observed to withhold the answer of a subscription
+#: altogether, which neither a store nor an emptiness does twice.
+_LIVE_READS = int(os.environ.get("MULTI_MQTT_EMQX_LIVE_READS", "3"))
+_ABSENCE_READS = int(os.environ.get("MULTI_MQTT_EMQX_ABSENCE_READS", "3"))
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("MULTI_MQTT_SKIP_EMQX") == "1",
@@ -99,7 +119,7 @@ def _broker_answered() -> bool:
 def emqx_alive() -> None:
     """Skip the module when the public service cannot be dialed."""
     if not _broker_answered():
-        pytest.skip("external service unavailable: broker.emqx.io")
+        pytest.skip(f"external service unavailable: {EMQX_HOST}")
 
 
 def _wait_hub_connected(hub: MultiMqttHub) -> None:
@@ -113,7 +133,7 @@ def _wait_hub_connected(hub: MultiMqttHub) -> None:
         # not an outage to tolerate (the local suite proves the same client)
         msg = "the public broker refused the connection: " + _failure_of(hub)
         raise AssertionError(msg)
-    pytest.skip("external service unavailable: no CONNACK from broker.emqx.io")
+    pytest.skip(f"external service unavailable: no CONNACK from {EMQX_HOST}")
 
 
 @pytest.fixture
@@ -186,10 +206,14 @@ def test_emqx_retained_message(
     # reader hub -- a second client of it -- reads and empties the copy,
     # because the publisher of a retained message never sees its own copy as
     # a retained one (see _retain_reader in the module of the local suite).
-    # The store and the read follow the shape of the local suite, with one
-    # tolerance that belongs to a shared service: broker.emqx.io has been
+    # The store and the read follow the shape of the local suite, with two
+    # tolerances that belong to a shared service: the service has been
     # observed to answer the re-subscription with the copy it does hold,
-    # payload and QoS intact, but with the RETAIN flag of that copy cleared.
+    # payload and QoS intact, but with the RETAIN flag of that copy cleared,
+    # and to answer the read of a topic whose state it was asked to forget
+    # with a copy of that very state -- a copy of the emptying which the read
+    # of the local broker never meets, because that store answers the reopen
+    # of a filter it holds nothing for with silence.
     # The local suite (plain, TLS, WebSocket and authenticated listeners of a
     # Mosquitto this repository configures) proves that the flag of a retained
     # copy is parsed correctly, so what the public service reports here is its
@@ -197,10 +221,10 @@ def test_emqx_retained_message(
     # required; only the flag is tolerated, and the failure text names it.
     _wait_publish(emqx_hub, topic, "kept", qos=1, retain=True)
     # The round trips of the read get the window of `_RETAINED_TIMEOUT` rather
-    # than the ten seconds a broker on the local network is answered in, and
-    # the tolerant read reopens the filter twice behind its first ask, which
-    # takes the copy of the publish that emptied the topic out of the answer
-    # without a fifth trip of the same internet path.
+    # than the ten seconds a broker on the local network is answered in, the
+    # tolerant read reopens the filter behind its first ask as often as the
+    # service hands copies out late, and the read of an emptiness asks for
+    # that emptiness as often as the service has been seen to withhold it.
     _read_retained(
         emqx_reader,
         topic,
@@ -208,6 +232,7 @@ def test_emqx_retained_message(
         timeout=_RETAINED_TIMEOUT,
         require_retain_flag=False,
         live_reads=_LIVE_READS,
+        absence_reads=_ABSENCE_READS,
     )
     _clear_retained(
         emqx_reader,
@@ -215,4 +240,5 @@ def test_emqx_retained_message(
         timeout=_RETAINED_TIMEOUT,
         require_retain_flag=False,
         live_reads=_LIVE_READS,
+        absence_reads=_ABSENCE_READS,
     )
