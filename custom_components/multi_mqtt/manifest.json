@@ -14,7 +14,6 @@
   "name": "Multi MQTT",
   "version": "0.1.0",
   "domain": "multi_mqtt",
-  "homeassistant": "2025.11.2",
   "dependencies": [
     "network"
   ]

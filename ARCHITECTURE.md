@@ -22,10 +22,9 @@ config entry == one broker connection == one **hub**. Nothing is imported from
 | `properties.py` | dict <-> `paho.mqtt.client.Properties` conversion (MQTT 5) |
 | `client.py` | `MqttClient`: one paho connection, TLS, birth/will, backoff reconnect, subscription merge, thread-safe dispatch |
 | `hub.py` | `MultiMqttHub`: per-entry runtime object (client + discovery + listeners + status) |
-| `core.py` | shared entity machinery: `MessageData`, value/command templates, availability mixin, `MultiMqttEntity` base, common config helpers, `namespaced_unique_id`, `discovery_service_existing_entities` |
+| `entity.py` | shared entity machinery: `MessageData`, value/command templates, availability mixin, `MultiMqttEntity` base, common config helpers, `namespaced_unique_id`, `discovery_service_existing_entities` |
 | `discovery.py` | per-hub discovery engine (config/avail topics, `components` payloads, abbreviation expansion, in-place updates, removal) |
-| `entity.py` | thin re-export of the base classes from `core.py` (for readability) |
-| `<platform>.py` | one file per entity platform (27 platforms + `camera`) |
+| `<platform>.py` | one file per entity platform (26 entity platforms + `device_automation`/`device_trigger`/`tag`) |
 | `device_trigger.py`, `tag.py` | device automation triggers and tag scanner |
 | `services.py`, `services.yaml` | `publish`, `dump`, `reload` |
 | `yaml.py` | `multi_mqtt:` YAML config -> entities |
@@ -98,12 +97,12 @@ Every platform schema is built as
 `BASE_SCHEMA.extend({...}).extend(ENTITY_COMMON_SCHEMA.schema).extend(AVAILABILITY_SCHEMA.schema)`
 (or the equivalent for the platforms that define their own availability block).
 
-## 4. Core entity machinery (`core.py`)
+## 4. Core entity machinery (`entity.py`)
 
-``MessageData is defined in client.py (see there) and re-exported by
-ntity.py; the entity machinery consumes it unchanged.
+`MessageData` is defined in `client.py` (see there) and re-exported by
+`entity.py`; the entity machinery consumes it unchanged.
 
-`python
+```python
 class MqttValueTemplate:                 # renders a value_template or returns payload
     def __init__(self, template_str: str | None, *, entity=None) -> None
     def async_range_to_native_type(self, msg, *, render_on_missing=None) -> Any
@@ -113,8 +112,22 @@ class MqttCommandTemplate:               # renders a command_template
     def __init__(self, template_str: str | None, *, entity=None) -> None
     async def async_render(self, value: Any, variables: dict[str, Any] | None = None) -> Any
 
+# Optional renderers: a platform that can live without a feature may keep no
+# renderer at all for it; these helpers answer "what is the value then" once,
+# instead of a None-check at every call site.
+def render_command_or_none(renderer, value=None, variables=None) -> Any
+def render_value_or_none(renderer, payload, default=UNSET, variables=None) -> Any
+
 class MultiMqttEntity(entity.Entity)     # availability, attributes, device, origin
 ```
+
+Template preparation is a walk, not a table: `refresh_template_owners(entity)`
+reaches every renderer through `_walk` (containers, object attributes, and the
+template/owner pair of a renderer itself) and binds each renderer it finds to
+the entity, so a platform that hands over a fresh renderer instead of
+rebinding the old one keeps the hass instance and the `this` variable of its
+templates. `async_prepare_config_templates` compiles the collected templates
+off the event loop before the entity subscribes.
 
 `MultiMqttEntity.__init__(hass, hub, config, discovery_data=None)`. It handles:
 `availability`, `availability_mode`, `availability_topic`, `qos`, `encoding`,
@@ -139,7 +152,7 @@ discovery_service_existing_entities(hub, platform_domain, entity_type) -> None
 # re-creates registry entities for a hub when the platform is (re)loaded
 ```
 
-Both live in `core.py`/`entity.py`; platform modules import them from
+Both live in ``entity.py``; platform modules import them from
 `.entity`.
 
 ## 5. Discovery signals
@@ -206,3 +219,29 @@ Every hub creates a `binary_sensor` "connected" diagnostic entity in
 `__init__.py` (not via discovery) with `unique_id = f"{hub.hub_id}_connected"`,
 `entity_category=DIAGNOSTIC`, device = the hub device (identifiers
 `("multi_mqtt", hub.hub_id)`).
+
+## 9. Packaging metadata
+
+- `hacs.json` is the HACS gate: it declares `homeassistant` **2025.1.4** as the
+  minimum supported release (the version `requirements-test.txt` pins and the
+  version the whole suite is proven against on every platform) and builds the
+  per-release zip (`zip_release`, `filename: multi_mqtt.zip`).
+- `manifest.json` uses the keys the official hassfest action tolerates for a
+  custom integration (`domain`, `name`, `version`, `codeowners`,
+  `documentation`, `issue_tracker`, `integration_type`, `config_flow`,
+  `dependencies`, `iot_class`, `requirements`).  The minimum supported core
+  release is declared once, in `hacs.json`, because that is the file HACS
+  reads.
+- The `codeowners` list is the bare GitHub handle, the spelling every
+  HACS-published repository uses and the one the official hassfest action
+  validates.  The `codeowners` plugin of a *Core* checkout complains about
+  it -- it composes Core's own CODEOWNERS file and wants the `@` prefix that
+  file needs -- which is the one finding a local hassfest run against a Core
+  clone is expected to report for this integration.
+- `.github/workflows/validate.yml` is the gate that runs on every push: HACS
+  validation, the official hassfest action, and the lint/test matrix (ruff,
+  pyright, mypy, bandit, pytest against a Mosquitto service container, with
+  `MULTI_MQTT_SKIP_EMQX=1` so CI never depends on an internet broker).  The
+  matrix has one leg today, against the pinned `2025.1.4`; a second leg for
+  the newest release is the point at which this file would gain the
+  HA_VERSION note the requirements file already points at.

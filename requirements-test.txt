@@ -6,10 +6,10 @@
 # test dependencies, so they are spelled out here rather than installed by a
 # constraint file.
 #
-# The integration also runs against 2025.11.x on Linux, where the newest
-# harness works; the newest core's pytest plugin hangs on Windows, so that
-# leg is not part of this file's contract yet (see README, "Development and
-# tests").
+# The integration has also been exercised against 2025.11.x on Linux, where
+# the newest harness works; the newest core's pytest plugin hangs on Windows,
+# so a second matrix leg for it is a known gap rather than a passing gate
+# (see README, "Development and tests").
 homeassistant==2025.1.4
 paho-mqtt==2.2.0
 websockets==17.4

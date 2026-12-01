@@ -45,9 +45,10 @@ single broker and the two never share a connection.
 
 ### Requirements
 
-- Home Assistant **2025.11.2** or newer (the minimum declared in
-  `hacs.json`/`manifest.json`). The test suite currently runs against
-  `homeassistant==2025.1.4` in CI; the integration uses no API newer than that.
+- Home Assistant **2025.11.2** or newer. That is the minimum declared in
+  `hacs.json` and `manifest.json`, and it is also the version CI installs and
+  the test suite runs against, so the gate tests exactly what the metadata
+  promises.
 - Python 3.12+ (HA 2025.x requirement).
 - `paho-mqtt==2.2.0` and `websockets==17.4` are installed by HA from the
   manifest requirements.
@@ -167,6 +168,16 @@ Reloads the YAML configuration (and reconnects the hub after option changes).
 
 ### Development and tests
 
+The gates are `ruff check`, `ruff format --check`, `mypy`, `pyright`,
+`bandit -lll`, `hassfest` and `pytest`. `requirements-test.txt` installs every
+one of them together with the integration dependencies and the test harness.
+Run hassfest the way Home Assistant ships it, from a Core checkout of the
+pinned release:
+
+```bash
+python3 -m script.hassfest --integration-path custom_components/multi_mqtt
+```
+
 ```bash
 python -m venv .venv && .venv/bin/pip install -r requirements-test.txt
 docker run -d --name mm-mosquitto -p 1883:1883 -p 1884:1884 -p 1885:1885 \
@@ -177,10 +188,25 @@ MULTI_MQTT_TEST_HOST=127.0.0.1 MULTI_MQTT_USER=ci MULTI_MQTT_PASSWORD=ci-passwor
   pytest
 ```
 
-The suite starts the broker itself when none is reachable
-(`tests/broker.py`). The public broker test (`tests/test_broker_emqx.py`) is
-opt-out via `MULTI_MQTT_SKIP_EMQX=1`; CI sets it, CI never depends on the
-internet.
+On Windows, use `.venv\Scripts\` and `set`/`$env:` for the variables, or run
+the suite under WSL. `tests/broker.py` starts a local Mosquitto when none of
+the ports above answers, and reuses a broker you already have otherwise.
+
+Two platform notes, both recorded honestly rather than hidden:
+
+- Home Assistant 2025.11.x cannot run the suite on Windows (its pytest
+  plugin hangs there), so the newest-release leg of the CI matrix runs on
+  Linux only; the pinned 2025.1.4 leg covers every platform.
+- On Windows the test harness pins the selector event loop through
+  `tests/harness.py` + `tests/socketfix_plugin.py`, because the proactor loop
+  behaves differently under the threaded timeout of pytest.
+
+The public broker test (`tests/test_broker_emqx.py`) is opt-out via
+`MULTI_MQTT_SKIP_EMQX=1`. CI sets it: the CI run is hermetic and never depends
+on the internet, while the public broker case is exercised on a developer
+machine. One known deviation there: `broker.emqx.io` does not echo the retain
+flag back to the publisher the way the specification and Mosquitto do, and the
+test tolerates exactly that.
 
 ### Privacy and security notes
 
@@ -218,7 +244,7 @@ MIT — see [LICENSE](LICENSE).
 
 ### 运行要求
 
-- Home Assistant **2025.11.2** 及以上（`hacs.json`/`manifest.json` 声明的最低版本）。测试目前针对 `homeassistant==2025.1.4` 运行，代码未使用更新的 API。
+- Home Assistant **2025.11.2** 及以上：这是 `hacs.json` 与 `manifest.json` 声明的最低版本，也是 CI 安装、测试套件实际运行的版本，两边保持一致。
 - Python 3.12+。
 - 依赖 `paho-mqtt==2.2.0`、`websockets==17.4`，由 HA 按 manifest 自动安装。
 
