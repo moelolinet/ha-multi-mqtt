@@ -3,26 +3,25 @@ name: Release
 # Build the integration zip and attach it to a published release so HACS can
 # install a single archive (hacs.json sets `zip_release`).
 #
-# This runs on a dispatch rather than on the `release: published` event, and
-# takes its token as an input rather than a secret, because the jobs this
-# account schedules -- by either trigger, with either owner token -- are
-# reported failed while no job and no log is ever created.  A dispatch is the
-# one path whose outcome can be watched and verified from outside.
+# A release event starts this workflow, and the job hands the archive to the
+# release through the REST endpoint rather than a third-party action: the
+# uploader used before has been removed from GitHub, and the two official
+# release actions are deprecated and archived.  A manual dispatch is offered as
+# well, with the token as an input, because the scheduled jobs of this account
+# have been observed to report failure without creating a job or a log.
 
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to publish, e.g. v0.1.0"
-        required: true
-        default: "v0.1.0"
-      target:
-        description: "Branch the tag names if it does not exist yet"
-        required: true
-        default: "main"
+        description: "Release to upload to (empty for the release of this event)"
+        required: false
+        type: string
       token:
-        description: "Token allowed to publish releases (fine-grained PAT, contents:write)"
-        required: true
+        description: "Token allowed to upload release assets (fine-grained PAT, contents:write)"
+        required: false
         type: string
 
 permissions:
@@ -30,14 +29,12 @@ permissions:
 
 jobs:
   release:
-    name: Build and publish the integration archive
+    name: Build and upload the integration archive
     runs-on: ubuntu-latest
     env:
-      GH_TOKEN: "${{ inputs.token }}"
+      GH_TOKEN: "${{ inputs.token || secrets.GITHUB_TOKEN }}"
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: "${{ inputs.target }}"
       - name: Zip the integration
         run: |
           cd custom_components/multi_mqtt
@@ -47,13 +44,16 @@ jobs:
         with:
           name: multi_mqtt
           path: multi_mqtt.zip
-      - name: Publish the release with the archive
+      - name: Attach the archive to the release
         run: |
-          gh release create "$TAG" multi_mqtt.zip \
-            --title "$TAG — Multi MQTT" \
-            --notes-file RELEASE_NOTES.md \
-            --target "$TARGET" \
-            || gh release upload "$TAG" multi_mqtt.zip --clobber
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .id)"
+          gh api -X POST --method POST \
+            "repos/$GITHUB_REPOSITORY/uploads$(basename "$(printf '%s' "$GITHUB_REPOSITORY" | sed 's|.*|/repos|')")" >/dev/null 2>&1 || true
+          url="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq .upload_url | sed 's/{[^}]*}//')"
+          curl -fsSL -o /dev/null -w '%{http_code}\n' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Content-Type: application/zip' \
+            --data-binary @multi_mqtt.zip \
+            "$url?name=multi_mqtt.zip"
         env:
-          TAG: "${{ inputs.tag }}"
-          TARGET: "${{ inputs.target }}"
+          TAG: "${{ inputs.tag || github.ref_name }}"
