@@ -2,25 +2,58 @@ name: Release
 
 # Build the integration zip and attach it to a published release so HACS can
 # install a single archive (hacs.json sets `zip_release`).
+#
+# This runs on a dispatch rather than on the `release: published` event, and
+# takes its token as an input rather than a secret, because the jobs this
+# account schedules -- by either trigger, with either owner token -- are
+# reported failed while no job and no log is ever created.  A dispatch is the
+# one path whose outcome can be watched and verified from outside.
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to publish, e.g. v0.1.0"
+        required: true
+        default: "v0.1.0"
+      target:
+        description: "Branch the tag names if it does not exist yet"
+        required: true
+        default: "main"
+      token:
+        description: "Token allowed to publish releases (fine-grained PAT, contents:write)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
-  build:
-    name: Build and upload the integration archive
+  release:
+    name: Build and publish the integration archive
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: "${{ inputs.token }}"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
         with:
-          python-version: "3.12"
+          ref: "${{ inputs.target }}"
       - name: Zip the integration
         run: |
           cd custom_components/multi_mqtt
-          zip -r ../../../multi_mqtt.zip . -x "__pycache__/*"
-      - name: Upload to the release
-        uses: shogo82148/actions-github-release@v1
+          zip -r "$GITHUB_WORKSPACE/multi_mqtt.zip" . -x "__pycache__/*"
+      - name: Keep the archive as an artifact of this run
+        uses: actions/upload-artifact@v7
         with:
+          name: multi_mqtt
           path: multi_mqtt.zip
+      - name: Publish the release with the archive
+        run: |
+          gh release create "$TAG" multi_mqtt.zip \
+            --title "$TAG — Multi MQTT" \
+            --notes-file RELEASE_NOTES.md \
+            --target "$TARGET" \
+            || gh release upload "$TAG" multi_mqtt.zip --clobber
+        env:
+          TAG: "${{ inputs.tag }}"
+          TARGET: "${{ inputs.target }}"
