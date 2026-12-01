@@ -14,7 +14,7 @@
   "issue_tracker": "https://github.com/moelolinet/ha-multi-mqtt/issues",
   "requirements": [
     "paho-mqtt==2.2.0",
-    "websockets==17.4"
+    "websockets>=13.1"
   ],
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

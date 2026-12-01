@@ -8,6 +8,7 @@
     "error": {
       "cannot_connect": "无法连接 Broker，请检查主机、端口与网络。",
       "connection_refused": "Broker 拒绝了连接，请确认该端口正在监听。",
+      "missing_dependency": "websockets 传输需要 websockets 这个 Python 包，而当前这套 Home Assistant 没有提供它。请安装该包，或改用 TCP 传输。",
       "timeout": "连接 Broker 超时。",
       "invalid_ca_certificate": "CA 证书不是有效的 PEM 数据。",
       "invalid_client_certificate": "客户端证书或私钥不是有效的 PEM 数据。",

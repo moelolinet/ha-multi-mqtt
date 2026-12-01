@@ -8,6 +8,7 @@
     "error": {
       "cannot_connect": "Cannot connect to the broker. Check the host, port and the network.",
       "connection_refused": "The broker refused the connection. Is it listening on this port?",
+      "missing_dependency": "The websockets transport needs the 'websockets' package, which this Home Assistant does not provide. Install it, or use the TCP transport.",
       "timeout": "Connecting to the broker timed out.",
       "invalid_ca_certificate": "The CA certificate is not valid PEM data.",
       "invalid_client_certificate": "The client certificate or private key is not valid PEM data.",

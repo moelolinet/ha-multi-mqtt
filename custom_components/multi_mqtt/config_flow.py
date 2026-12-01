@@ -37,6 +37,7 @@ from .client import (
     MqttClient,
     MqttConnectionError,
     MqttCredentialsError,
+    MqttDependencyError,
     MqttTimeoutError,
     MqttTLSLError,
 )
@@ -149,6 +150,7 @@ _RECONFIGURE_SHEET: frozenset[str] = frozenset(
 ERROR_KEYS: tuple[tuple[type[MqttConnectionError], str], ...] = (
     (MqttCredentialsError, "auth"),
     (MqttTLSLError, "tls_error"),
+    (MqttDependencyError, "missing_dependency"),
     (MqttTimeoutError, "timeout"),
     (MqttConnectionError, "cannot_connect"),
 )
@@ -170,6 +172,7 @@ ERROR_KEY_NAMES: frozenset[str] = frozenset(
         "timeout",
         "cannot_connect",
         "connection_refused",
+        "missing_dependency",
         "unknown",
         "disconnect",
     }

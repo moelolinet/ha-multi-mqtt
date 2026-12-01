@@ -227,6 +227,44 @@ class MqttConnectionRefusedError(MqttConnectionError):
         super().__init__("connection_refused", message)
 
 
+class MqttDependencyError(MqttConnectionError):
+    """Raised when a transport needs a module Home Assistant does not provide.
+
+    Home Assistant used to install ``websockets`` for its own WebSocket API and
+    dropped it from the core requirements again; the manifest of this
+    integration therefore names a version *range* instead of one release, so a
+    Home Assistant that already has a ``websockets`` of its own is not forced to
+    replace it, and one that has none installs one.  A hub that asks for the
+    WebSocket transport while the module is still missing -- a Home Assistant
+    whose requirement install failed, a custom --with-coverage install, an
+    offline import of this package -- reports it here instead of taking the
+    whole integration down with an ``ImportError``.
+    """
+
+    def __init__(self, message: str) -> None:
+        """Initialize the error."""
+        super().__init__("missing_dependency", message)
+
+
+def _require_websockets() -> None:
+    """Raise :class:`MqttDependencyError` unless paho can open a WebSocket.
+
+    The import is deliberately lazy: the module is only needed by the hub that
+    asks for the WebSocket transport, and a failure to import it has to stay an
+    error *of that hub*.  A top-level import would make ``client`` itself
+    unimportable, and with it ``__init__`` and ``config_flow`` -- which is what
+    made the config wizard answer 500 instead of a sentence.
+    """
+    try:
+        import websockets  # noqa: F401  (the import below is the use)
+    except ImportError as err:
+        raise MqttDependencyError(
+            "The websockets transport needs the 'websockets' package, which "
+            "this Home Assistant does not provide; install it, or use the TCP "
+            "transport."
+        ) from err
+
+
 class MqttUnavailableError(MqttError):
     """Raised when the hub is not connected."""
 
@@ -2291,26 +2329,39 @@ class MqttClient:
         self._configure_tls(client)
 
         if transport == TRANSPORT_WEBSOCKETS:
+            # paho reaches ``websockets`` only when the socket is opened, so the
+            # transport is probed here: a hub on a Home Assistant without the
+            # module fails with its own error instead of an ``ImportError``.
+            _require_websockets()
             client.ws_set_options(
                 path=str(self._config.get(CONF_WS_PATH) or "/mqtt"),
                 headers=self._websocket_headers(),
             )
         return client
 
-    def _websocket_headers(self) -> list[tuple[str, str]] | None:
-        """Normalise the configured WebSocket headers."""
+    def _websocket_headers(self) -> dict[str, str] | None:
+        """Normalise the configured WebSocket headers.
+
+        paho accepts a mapping or a callable only -- a list of pairs is refused
+        by :meth:`paho.mqtt.client.Client.ws_set_options` -- so every form the
+        UI or the YAML can carry is folded into a mapping.  A header repeated by
+        name keeps the value of its last line, which is what a mapping of a
+        request can express at all.
+        """
         headers = self._config.get(CONF_WS_HEADERS)
         if not headers:
             return None
-        if isinstance(headers, dict):
-            return [(str(k), str(v)) for k, v in headers.items()]
         if isinstance(headers, str):
-            return [
+            pairs = [
                 (key.strip(), value.strip())
                 for key, _, value in (h.partition(":") for h in headers.splitlines())
                 if key and value
             ]
-        return [(str(k), str(v)) for k, v in (tuple(item) for item in headers)]
+        elif isinstance(headers, Mapping):
+            pairs = [(str(k), str(v)) for k, v in headers.items()]
+        else:
+            pairs = [(str(k), str(v)) for k, v in (tuple(item) for item in headers)]
+        return dict(pairs)
 
     def _configure_tls(self, client: mqtt.Client) -> None:
         """Configure TLS on *client* when certificates or insecure are set."""
