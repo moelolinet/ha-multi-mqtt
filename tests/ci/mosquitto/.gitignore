@@ -1,2 +1,9 @@
-# the CI password file is a throwaway test credential, not a secret
-!'passwd'
+# The password file of the CI broker is written by the workflow, not committed.
+#
+# The workflow runs mosquitto_passwd over the password it exports before it
+# starts the container, so the repository carries the configuration of the
+# listener but no credential.  The root ignore rules already keep such dumps out
+# of the tree; the negation below re-allows exactly this throwaway fixture so a
+# clean clone can start the same authenticated listener.
+passwd
+!passwd

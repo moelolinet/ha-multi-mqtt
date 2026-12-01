@@ -639,6 +639,7 @@ def _read_retained(
     payload: bytes | None,
     *,
     attempts: int = 3,
+    require_retain_flag: bool = True,
 ) -> Collector:
     """Require that the broker stores *payload*, or nothing, for *topic*.
 
@@ -647,6 +648,14 @@ def _read_retained(
     one of them has not answered it at all; the read therefore is taken up to
     *attempts* times before the state of the broker counts as different from
     what the caller asked for.
+
+    *require_retain_flag* says whether a copy that reaches the reader without
+    the RETAIN flag counts as a stored message.  The brokers of the local suite
+    set the flag and the flag is what tells a copy read from the store apart
+    from a live delivery, so there the answer is yes.  A shared public broker
+    has been observed to deliver the copy of a retained message it does hold
+    with the flag cleared, which is a difference of the service and not of the
+    client -- the caller that asks for a tolerant read says so.
     """
     for attempt in range(attempts):
         if payload is not None:
@@ -660,16 +669,19 @@ def _read_retained(
         if payload is None:
             if stored is None:
                 return reader["seen"][topic]
-        elif stored == payload and retained:
+        elif stored == payload and (retained or not require_retain_flag):
             return reader["seen"][topic]
         # A copy that reaches the reader without the RETAIN flag was not read
         # from the store of the broker but delivered as a live message, which a
         # publish of the state the caller asked for can only follow behind.
         time.sleep(0.3 * (attempt + 1))
     seen = reader["seen"].setdefault(topic, Collector())
+    reason = (
+        "" if require_retain_flag else " (the copy arrived without the RETAIN flag)"
+    )
     raise AssertionError(
         f"the broker does not hold {payload!r} as a retained message "
-        f"for {topic}: {seen.messages!r}"
+        f"for {topic}{reason}: {seen.messages!r}"
     )
 
 
@@ -691,13 +703,17 @@ def _publish_retained(reader: dict[str, Any], topic: str, payload: Any) -> None:
     )
 
 
-def _clear_retained(reader: dict[str, Any], topic: str) -> None:
+def _clear_retained(
+    reader: dict[str, Any], topic: str, *, require_retain_flag: bool = True
+) -> None:
     """Empty the retained message of *topic* and require that it is gone.
 
     A broker that has taken an empty retained message stores none at all, so the
-    next subscriber of the filter receives nothing for it."""
+    next subscriber of the filter receives nothing for it.  An absence cannot
+    carry the RETAIN flag either way, so *require_retain_flag* only travels to
+    the read of a stored copy (see :func:`_read_retained`)."""
     _publish_retained(reader, topic, b"")
-    _read_retained(reader, topic, None)
+    _read_retained(reader, topic, None, require_retain_flag=require_retain_flag)
 
 
 def _close_retained_reader(reader: dict[str, Any]) -> None:

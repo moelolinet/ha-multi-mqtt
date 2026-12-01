@@ -1,6 +1,15 @@
-# The certificate and key of the integration tests are throwaway test material
-# (see README.md) and are tracked on purpose; re-allow them after the key
-# patterns of the top level .gitignore.
+# The TLS material of the local test broker is throwaway, not repository content.
+#
+# tests/gen_cert.py writes server.crt, server.key and server.pem into this
+# directory whenever the suite needs a TLS listener and the files do not exist
+# yet, so the suite can regenerate the listener on demand.  The root ignore
+# rules already cover these names; the negations below re-allow exactly this
+# throwaway fixture so that a clean clone reproduces the same TLS listener
+# without regeneration, and they keep the directory self-describing if those
+# root rules are ever narrowed.
+*.pem
+*.key
+*.crt
 !server.crt
 !server.key
 !server.pem

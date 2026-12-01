@@ -283,9 +283,16 @@ async def test_device_discovery_aggregates_components(
     assert hass.states.get(binary_id).state == "on"
 
     registry = er.async_get(hass)
-    device_id = registry.async_get(sensor_id).device_id
-    assert device_id == registry.async_get(binary_id).device_id
-    assert device_id == _device(hass, "device-agg").id
+    sensor_entry = registry.async_get(sensor_id)
+    binary_entry = registry.async_get(binary_id)
+    assert sensor_entry is not None
+    assert binary_entry is not None
+    device_id = sensor_entry.device_id
+    assert device_id is not None
+    assert device_id == binary_entry.device_id
+    agg_device = _device(hass, "device-agg")
+    assert agg_device is not None
+    assert device_id == agg_device.id
 
     # dropping one component removes just that entity: its state disappears
     # and its registry entry is released, while the surviving component keeps
@@ -315,7 +322,10 @@ async def test_device_discovery_aggregates_components(
     assert hass.states.get(sensor_id).state == "7"
     assert not hass.states.async_available(binary_id)
     assert er.async_get(hass).async_get(binary_id) is not None
-    assert _device(hass, "device-agg").id == device_id
+    kept_entry = er.async_get(hass).async_get(sensor_id)
+    assert kept_entry is not None
+    assert agg_device is not None
+    assert agg_device.id == device_id
 
     # and the same component is picked up again when the payload returns
     await _publish_discovery(

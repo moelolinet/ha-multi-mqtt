@@ -15,6 +15,7 @@ import pytest
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Context, HomeAssistant, ServiceCall
 from homeassistant.exceptions import (
     HomeAssistantError,
@@ -466,6 +467,7 @@ async def test_reload_service_rereads_yaml_and_reloads_hubs(
 
         await _call(hass, "reload", {"hub": hub.name})
         assert entry_reload.await_count == 1
+        assert entry_reload.await_args is not None
         assert entry_reload.await_args.args == (hub.entry.entry_id,)
         assert reloader.await_count == 2
 
@@ -1232,6 +1234,73 @@ async def test_yaml_config_ignores_an_unknown_platform_key(
     )
     await hass.async_block_till_done()
     assert not hass.states.async_entity_ids("sensor")
+
+
+async def test_yaml_templates_keep_their_entity_context(
+    hass: HomeAssistant,
+    fake_client_cls: type[FakeClient],
+    enable_custom_integrations: None,
+) -> None:
+    """Templates applied by a platform keep the entity that renders them.
+
+    A platform installs its templates into renderers of its own when it applies
+    a configuration, which replaces the wrappers the schema built.  A renderer
+    that lost its entity would render without a hass instance -- the state
+    would settle on ``unknown`` instead of raising -- so every kind of template
+    a YAML entity can carry is checked here at once.
+    """
+    assert await async_setup_component(
+        hass,
+        DOMAIN,
+        {
+            DOMAIN: [
+                {
+                    "hub": "Tpl Hub",
+                    "sensor": [
+                        {
+                            "name": "Parsed",
+                            "state_topic": "tpl/state",
+                            "availability_topic": "tpl/avail",
+                            "unique_id": "tpl-parsed",
+                            # a template given through the configuration, which
+                            # the platform hands to a renderer of its own
+                            "value_template": "{{ value_json.status }}",
+                            # a template the platform builds itself when the
+                            # payload is not JSON: it wraps no schema template
+                            "availability_template": "{% if value %}online{% else %}offline{% endif %}",
+                            # a template of an attribute renderer, which the
+                            # platform builds from the configuration as well
+                            "json_attributes_topic": "tpl/state",
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    hub = await async_make_hub(
+        hass, title="Tpl Hub", data={**HUB_DATA, "name": "Tpl Hub"}
+    )
+    await hass.async_block_till_done()
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{hub.entry.entry_id}_tpl-parsed"
+    )
+    assert entity_id is not None
+    client = _client_of(hub)
+    # An empty availability payload keeps the entity unavailable, which only a
+    # prepared availability template can tell from an absent one.
+    client.inject("tpl/avail", "")
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+    client.inject("tpl/avail", "1")
+    await hass.async_block_till_done()
+    assert hass.states.get(entity_id).state == STATE_UNKNOWN
+    client.inject("tpl/state", json.dumps({"status": "21.5", "unit": "C"}))
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == "21.5"
+    assert state.attributes.get("unit") == "C"
 
 
 async def test_unload_leaves_no_residue(
