@@ -28,32 +28,26 @@
           "host": "主机",
           "port": "端口",
           "transport": "传输方式",
-          "protocol": "协议版本",
+          "protocol": "MQTT 协议版本",
           "ws_path": "WebSocket 路径",
-          "ws_headers": "WebSocket 请求头（JSON 对象）"
-        },
-        "data_description": {
-          "name": "中枢的友好名称，用于设备名与实体前缀。",
-          "host": "MQTT Broker 的主机名或 IP，例如 broker.example.com。",
-          "port": "明文 TCP 为 1883，TLS 为 8883，WebSocket 为 8083/8084。",
-          "transport": "WebSockets 使用 ws:// 或 wss:// 承载的 MQTT 二进制协议。",
-          "protocol": "3.1、3.1.1 或 5。",
-          "ws_path": "MQTT 端点路径，例如 /mqtt。仅在使用 WebSocket 传输时生效。",
-          "ws_headers": "WebSocket 握手时附加的 HTTP 请求头，JSON 对象格式。"
-        }
-      },
-      "credentials": {
-        "title": "凭据",
-        "description": "Broker 允许匿名接入时留空即可。",
-        "data": {
+          "ws_headers": "WebSocket 请求头（JSON 对象）",
           "username": "用户名",
           "password": "密码",
-          "client_id": "Client ID"
+          "client_id": "客户端 ID（留空则随机生成）",
+          "advanced_options": "高级选项"
         },
         "data_description": {
-          "username": "可选的 Broker 认证用户名。",
-          "password": "可选的 Broker 认证密码，保存在配置条目中。",
-          "client_id": "发给 Broker 的客户端标识，留空则自动生成唯一值。"
+          "name": "本中枢的显示名称，会用作设备名与实体名前缀。",
+          "host": "MQTT Broker 的主机名或 IP 地址，例如 broker.example.com。",
+          "port": "明文 TCP 用 1883，TLS 用 8883，WebSocket 用 8083/8084。",
+          "transport": "WebSocket 表示通过 ws:// 或 wss:// 承载 MQTT 二进制协议。",
+          "protocol": "可选 3.1、3.1.1 或 5。",
+          "ws_path": "MQTT 端点的路径，例如 /mqtt；仅在使用 WebSocket 传输时生效。",
+          "ws_headers": "WebSocket 握手中额外携带的 HTTP 请求头，写成 JSON 对象。",
+          "username": "登录 MQTT Broker 使用的用户名。",
+          "password": "登录 MQTT Broker 使用的密码。",
+          "client_id": "在 Broker 上标识本连接的名字。建议留空，由集成随机生成。",
+          "advanced_options": "打开并选择“下一步”，即可填写 TLS、遗嘱与在线状态、发现与重连等选项。"
         }
       },
       "tls": {

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Collection, Mapping
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, Final, cast
 from uuid import uuid4
 
 import voluptuous as vol
@@ -127,11 +127,15 @@ HUB_OPTION_KEYS: frozenset[str] = frozenset(
 )
 
 STEP_BROKER = "broker"
-STEP_CREDENTIALS = "credentials"
 STEP_TLS = "tls"
 STEP_ADVANCED = "advanced"
 STEP_REAUTH_CONFIRM = "reauth_confirm"
 STEP_RECONFIGURE = "reconfigure"
+
+#: The form key of the expander that reveals the optional fields of the first
+#: step, the way the broker form of the official integration grows.  It names no
+#: configuration value, so it travels with the markers of a submission.
+CONF_ADVANCED_OPTIONS: Final = "advanced_options"
 
 #: The fields the reconfigure step shows.  A reconfigure flow entered through
 #: the shared user step hands its payload to that step; the payload is the answer
@@ -161,7 +165,7 @@ ERROR_KEYS: tuple[tuple[type[MqttConnectionError], str], ...] = (
 #: listed here says nothing about one form, so it is reported where the user is.
 ERROR_OWNERS: Mapping[str, str] = {
     "tls_error": STEP_TLS,
-    "auth": STEP_CREDENTIALS,
+    "auth": STEP_BROKER,
 }
 
 #: Every error key this integration declares in ``strings.json``.
@@ -310,16 +314,14 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
             CONF_NAME,
             CONF_HOST,
             CONF_PORT,
+            CONF_USERNAME,
+            CONF_PASSWORD,
+            CONF_CLIENT_ID,
             CONF_TRANSPORT,
             CONF_PROTOCOL,
             CONF_WS_PATH,
             CONF_WS_HEADERS,
         }
-    )
-
-    #: The fields of the step that collects the credentials.
-    _CREDENTIALS_SHEET: ClassVar[frozenset[str]] = frozenset(
-        {CONF_USERNAME, CONF_PASSWORD, CONF_CLIENT_ID}
     )
 
     #: The fields of the TLS step.
@@ -361,7 +363,9 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
     #: came from, ``_complete`` declares which optional fields that form showed.
     #: Neither is a configuration value, and a draft that carried the marker of
     #: the first step would make every later sheet look like a fresh one.
-    _MARKERS: ClassVar[frozenset[str]] = frozenset({"step", "_complete"})
+    _MARKERS: ClassVar[frozenset[str]] = frozenset(
+        {"step", "_complete", CONF_ADVANCED_OPTIONS}
+    )
 
     #: The steps of the wizard, in the order the user walks through them, and
     #: the fields the form of each step shows.  The wizard assigns one owner per
@@ -637,11 +641,10 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
         """
         schemas = {
             STEP_BROKER: self._async_broker_schema,
-            STEP_CREDENTIALS: self._async_credentials_schema,
             STEP_TLS: self._async_tls_schema,
             STEP_ADVANCED: self._async_advanced_schema,
         }
-        if step_id not in schemas:  # pragma: no cover - the wizard has four steps
+        if step_id not in schemas:  # pragma: no cover - the wizard has three steps
             raise KeyError(step_id)
         return self._async_show_sheet(
             step_id,
@@ -779,7 +782,7 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
             # carries the error so the form points at it.
             return self._async_report_sheet(STEP_BROKER, {CONF_HOST: "required_field"})
         return await self._async_finish_current_sheet(
-            answers, self._BROKER_SHEET, STEP_CREDENTIALS, STEP_BROKER
+            answers, self._BROKER_SHEET, STEP_TLS, STEP_BROKER
         )
 
     async def _async_show_step(
@@ -788,23 +791,10 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
         """Hand *user_input* to the handler of the step *step_id*."""
         handlers = {
             STEP_BROKER: self.async_step_user,
-            STEP_CREDENTIALS: self.async_step_credentials,
             STEP_TLS: self.async_step_tls,
             STEP_ADVANCED: self.async_step_advanced,
         }
         return await handlers[step_id](user_input)
-
-    async def _async_continue_after_broker(self) -> ConfigFlowResult:
-        """Move past the address without asking for it again."""
-        return await self.async_step_credentials()
-
-    async def async_step_credentials(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Ask for the username, password and client id."""
-        return await self._async_finish_current_sheet(
-            user_input, self._CREDENTIALS_SHEET, STEP_TLS, STEP_CREDENTIALS
-        )
 
     async def async_step_tls(
         self, user_input: dict[str, Any] | None = None
@@ -999,7 +989,9 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
         return vol.Schema(
             {
                 vol.Optional("step"): cv.string,
-                **_carriers(*MultiMqttConfigFlow._BROKER_SHEET),
+                # The form shows every field of the sheet, so a submission that
+                # names one of them is its answer sheet; nothing has to be
+                # tolerated from a step that no longer exists.
                 vol.Optional(
                     CONF_NAME,
                     description={
@@ -1050,17 +1042,11 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
                         "suggested_value": self._suggest(CONF_WS_HEADERS, user_input)
                     },
                 ): text_field(),
-            }
-        )
-
-    def _async_credentials_schema(
-        self, user_input: Mapping[str, Any] | None
-    ) -> vol.Schema:
-        """Return the username/password/client id schema."""
-        return vol.Schema(
-            {
-                vol.Optional("step"): cv.string,
-                **_carriers(*self._CREDENTIALS_SHEET),
+                # The fields below are the ones the wizard used to keep to its own
+                # steps.  They stay optional, so a submission that leaves them out
+                # is still the sheet of this step, and they are revealed only when
+                # the user opens the expander -- which is how the form of the
+                # official integration grows.
                 vol.Optional(
                     CONF_USERNAME,
                     description={
@@ -1079,6 +1065,12 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
                         "suggested_value": self._suggest(CONF_CLIENT_ID, user_input)
                     },
                 ): text_field(),
+                vol.Optional(
+                    CONF_ADVANCED_OPTIONS,
+                    default=bool(
+                        self._suggest(CONF_ADVANCED_OPTIONS, user_input, False)
+                    ),
+                ): bool_field(),
             }
         )
 
@@ -1245,13 +1237,11 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
 # which are attributes of the class itself.
 MultiMqttConfigFlow._WIZARD_STEPS = (  # noqa: SLF001
     STEP_BROKER,
-    STEP_CREDENTIALS,
     STEP_TLS,
     STEP_ADVANCED,
 )
 MultiMqttConfigFlow._WIZARD_SHEETS = {  # noqa: SLF001
     STEP_BROKER: MultiMqttConfigFlow._BROKER_SHEET,  # noqa: SLF001
-    STEP_CREDENTIALS: MultiMqttConfigFlow._CREDENTIALS_SHEET,  # noqa: SLF001
     STEP_TLS: MultiMqttConfigFlow._TLS_SHEET,  # noqa: SLF001
     STEP_ADVANCED: MultiMqttConfigFlow._ADVANCED_SHEET,  # noqa: SLF001
 }
@@ -1267,7 +1257,7 @@ class MultiMqttOptionsFlow(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show one form covering credentials, TLS, discovery, birth and will."""
+        """Show one form covering TLS, discovery, birth, will and reconnect."""
         errors: dict[str, str] = {}
         current: dict[str, Any] = {
             **self._hub_entry.data,

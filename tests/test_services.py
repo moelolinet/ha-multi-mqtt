@@ -898,27 +898,38 @@ async def test_user_flow_creates_a_hub(
     fake_client_cls: type[FakeClient],
     enable_custom_integrations: None,
 ) -> None:
-    """The four steps of the UI flow store one data/options split."""
+    """The three forms of the UI flow store one data/options split.
+
+    The credentials sit on the first form, the way the broker form of the
+    official integration carries them, so the wizard asks for the address and
+    what it takes to log in in one go and only then moves on.
+    """
     with patch(
         "custom_components.multi_mqtt.config_flow._async_test_config",
         new=AsyncMock(),
     ):
         result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={"source": SOURCE_USER},
-            data={
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        assert result["type"] == "form"
+        assert result["step_id"] == "broker"
+        # The first form carries the credentials beside the address, and the
+        # expander that reveals them is a marker rather than a value.
+        shown = {str(name) for name in result["data_schema"].schema}
+        assert {"advanced_options", "username", "password", "client_id"} <= shown
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
                 "name": "Created Hub",
                 "host": "broker.example.com",
                 "port": 1883,
                 "transport": "tcp",
                 "protocol": "3.1.1",
+                "username": "user",
+                "password": "secret",
+                "client_id": "ha-created",
+                "advanced_options": True,
             },
-        )
-        assert result["type"] == "form"
-        assert result["step_id"] == "credentials"
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {"username": "user", "password": "secret", "client_id": "ha-created"},
         )
         assert result["type"] == "form"
         assert result["step_id"] == "tls"
@@ -954,22 +965,25 @@ async def test_user_flow_aborts_on_a_duplicate_hub(
         new=AsyncMock(),
     ):
         result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={"source": SOURCE_USER},
-            data={
+            DOMAIN, context={"source": SOURCE_USER}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
                 "host": HUB_DATA["host"],
                 "port": HUB_DATA["port"],
                 "transport": "tcp",
                 "protocol": "3.1.1",
+                "client_id": HUB_DATA["client_id"],
             },
         )
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"],
-            {"username": "", "password": "", "client_id": HUB_DATA["client_id"]},
-        )
+        assert result["type"] == "form"
+        assert result["step_id"] == "tls"
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"tls_insecure": False}
         )
+        assert result["type"] == "form"
+        assert result["step_id"] == "advanced"
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"birth_disable": True, "will_disable": True}
         )
@@ -1047,7 +1061,7 @@ async def test_user_flow_reports_a_connection_error(
         assert result["type"] == "form"
         assert result["step_id"] == "broker"
         assert result["errors"] == {"base": "cannot_connect"}
-        # once the broker answers, the same submission advances to credentials
+        # once the broker answers, the same submission advances to the next form
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
@@ -1058,7 +1072,7 @@ async def test_user_flow_reports_a_connection_error(
             },
         )
         assert result["type"] == "form"
-        assert result["step_id"] == "credentials"
+        assert result["step_id"] == "tls"
     assert not hass.config_entries.async_entries(DOMAIN)
 
 
@@ -1067,7 +1081,7 @@ async def test_user_flow_reports_a_tls_error(
     fake_client_cls: type[FakeClient],
     enable_custom_integrations: None,
 ) -> None:
-    """A failing handshake is reported on the TLS step."""
+    """A failing handshake is reported on the form that collects the address."""
     with patch(
         "custom_components.multi_mqtt.config_flow._async_test_config",
         new=AsyncMock(side_effect=client_module.MqttTLSLError("handshake failed")),
@@ -1086,7 +1100,7 @@ async def test_user_flow_reports_a_tls_error(
         assert result["step_id"] == "broker"
         assert result["errors"] == {"base": "tls_error"}
         # the wizard: resubmitting the first sheet keeps it open with the
-        # failure, because the credentials step cannot fix an address
+        # failure, because a form cannot repair its own address by itself
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {
@@ -1114,11 +1128,30 @@ async def test_user_flow_reports_a_tls_error(
         )
         assert result["step_id"] == "broker"
         assert result["errors"] == {"base": "tls_error"}
-        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
-        assert result["step_id"] == "tls"
-        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        # An answer that names no field of the sheet is not its sheet, so the
+        # wizard stays where the failure is.  The expander alone is such an
+        # answer: it carries no address to repair, and the form comes back with
+        # the failure the draft still holds.
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"advanced_options": True}
+        )
+        assert result["step_id"] == "broker"
+        assert result["errors"] == {"base": "tls_error"}
+        # The address and the TLS parameters now share one form, and a handshake
+        # failure stays on it: the certificate fields the next form collects cannot
+        # explain a broker that refused the handshake at all.
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "name": "TLS Hub",
+                "host": "broker.example.com",
+                "port": 8883,
+                "transport": "tcp",
+                "protocol": "3.1.1",
+            },
+        )
     assert result["type"] == "form"
-    assert result["step_id"] == "tls"
+    assert result["step_id"] == "broker"
     assert result["errors"] == {"base": "tls_error"}
 
 

@@ -50,20 +50,21 @@ single broker and the two never share a connection.
   2025.11.x, 2025.12.x and 2026.2.x, so the gate tests what the metadata
   promises instead of promising more than it measures.
 - Python 3.12+ (HA 2025.x requirement).
-- `paho-mqtt==2.2.0` and `websockets>=13.1` are installed by HA from the
-  manifest requirements. The websockets requirement names a lower bound and no
-  upper bound on purpose. Home Assistant stopped depending on the package in
-  2026.x, its base image still carries 15.0.1, and an install of our own choice
-  can therefore land on a host that already has a different copy: a single pin
-  would either replace the version the host was built and tested against or fail
-  to install at all, and an unsatisfied requirement makes the whole integration,
-  its config wizard included, fail to load. The lower bound is the floor that
-  every Home Assistant this suite gates against carries in its own
-  `package_constraints.txt` -- 2025.1.4 constrains the package to `>=13.1` and
-  2025.11 on to `>=15.0.1`, and a `>=13.1` accepts both -- so a host neither has to
-  move its copy downwards for us nor is forced to replace it. The integration was
-  exercised with older copies still (12.0 connected against the local broker), so
-  the bound is a conservative floor rather than a measured compatibility minimum.
+- `paho-mqtt>=2.1.0` and `websockets>=13.1` are installed by HA from the
+  manifest requirements, and both name a lower bound with no upper bound on
+  purpose. Home Assistant pins both packages itself -- `paho-mqtt` to 1.6.1 in
+  2025.1 and to 2.1.0 from 2025.11 on, `websockets` to `>=13.1` in 2025.1 and
+  `>=15.0.1` from 2025.11 on, and it no longer depends on the latter at all from
+  2026.x -- so a manifest demanding one exact release either replaces the copy
+  the host was built and tested against or fails to install, and an unsatisfied
+  requirement takes the whole integration down, its config wizard included: that
+  is the 500 the wizard answered before this release. The lower bounds are the
+  floors every Home Assistant this suite gates against carries in its own
+  `package_constraints.txt`, read off the wheels and the release tags by
+  `tests/core_constraints.py`, so a host neither has to move a copy downwards for
+  us nor is forced to replace it. What the integration uses of paho (its
+  callbacks and the WebSocket headers of `ws_set_options`, which both 2.1.0 and
+  2.2.0 accept as a mapping) is offered by every release in the range.
 
 ### Install with HACS
 
@@ -82,21 +83,22 @@ configuration directory and restart Home Assistant.
 
 ### Adding a hub (UI)
 
-Settings → Devices & Services → Add Integration → **Multi MQTT**. The wizard
-has four sheets:
+Settings → Devices & Services → Add Integration → **Multi MQTT**. The first
+form asks for the broker and nothing else, the way the official MQTT
+integration does:
 
-1. **Broker** — name, host, port, transport (TCP/WebSocket), protocol
-   version.
-2. **Credentials** — username / password.
-3. **TLS** — CA certificate, client certificate and key (PEM text), TLS
+1. **Broker** — hub name, host, port, and (as broker settings) the username,
+   password and client id. Transport, protocol version and the WebSocket
+   options sit on the same form behind **Advanced options**, so a plain TCP
+   broker needs no second look.
+2. **TLS** — CA certificate, client certificate and key (PEM text), TLS
    version, optional "accept invalid certificate".
-4. **Advanced** — client id, keepalive, birth/will messages, discovery on/off
-   and prefix, entity namespace, reconnect backoff limits, default encoding.
+3. **Advanced** — keepalive, birth/will messages, discovery on/off and prefix,
+   entity namespace, reconnect backoff limits.
 
 A connection problem on submit returns you to the sheet that owns the faulty
-field (TLS errors to the TLS sheet, authentication errors to Credentials).
-After the broker sheet you may press **Skip** to accept the remaining defaults
-and create the hub immediately.
+field. Everything the wizard did not ask for stays editable under
+**Configure** on the hub's entry, where the same groups reappear.
 
 The hub entry offers **Configure** (options: the same fields as the Advanced
 sheet), **Reconfigure** (broker/address changes) and a **Re-authenticate**
@@ -266,7 +268,15 @@ MIT — see [LICENSE](LICENSE).
 
 - Home Assistant **2025.1.4** 及以上：这是 `hacs.json` 声明的最低版本，测试套件也确实在该版本上跑通，另外还在 2025.11.x、2025.12.x、2026.2.x 上各跑过一遍。
 - Python 3.12+。
-- 依赖 `paho-mqtt==2.2.0`、`websockets>=13.1`，由 HA 按 manifest 自动安装。websockets 只写下限、不写上限：HA 自 2026.x 起不再依赖该包，但它的基础镜像里仍然带着 15.0.1，于是我们自己声明的版本很可能装进一台已经有另一份 websockets 的机器。把版本钉死，要么覆盖掉宿主经过构建与测试的那一份，要么干脆装不上——而 requirements 装不上会让整个集成（包括配置向导）加载失败并返回 500。下限就是被门控的每一个 HA 都在自己的 `package_constraints.txt` 里写着的那条：2025.1.4 约束为 `>=13.1`，2025.11 及之后约束为 `>=15.0.1`，两者都满足 `>=13.1`，所以宿主既不需要为了我们降级，也不会被迫换掉自己那一份（这几个数字由 `tests/core_constraints.py` 从 wheel 与官方 tag 里读出、由 `tests/test_core_contract.py` 断言，不是口头声明）。本集成实际测过的范围更宽（12.0 在本地 broker 上也连接成功），所以这是一个保守下限，不是实测出来的兼容性最低要求。
+- 依赖 `paho-mqtt>=2.1.0`、`websockets>=13.1` 由 HA 按 manifest 自动安装。两个都只写
+  下限、不写上限：HA 自己也在约束这两个包——2025.1 把 paho 钉在 1.6.1、2025.11 起钉在
+  2.1.0；websockets 在 2025.1 约束为 `>=13.1`、2025.11 起为 `>=15.0.1`，2026.x 起更是
+  不再依赖它。所以钉死某一款要么替换掉宿主验证过的那份，要么根本装不上；而 requirements
+  一旦不满足，整个集成（含配置向导）都会加载失败——这正是本版本修掉的 500。这两个下限
+  取自每个被门控的 HA 在自己的 `package_constraints.txt` 里写着的那条（由
+  `tests/core_constraints.py` 从 wheel 与官方 tag 读取，不是凭记忆抄的），宿主既不必为
+  我们降级，也不会被迫替换自己那一份。集成用到的 paho 能力（回调，以及 `ws_set_options`
+  的 WebSocket 请求头——2.1.0 与 2.2.0 都接受 dict）在区间内每一版都有。
 
 ### HACS 安装
 
@@ -282,14 +292,15 @@ MIT — see [LICENSE](LICENSE).
 
 ### 添加 hub（界面）
 
-设置 → 设备与服务 → 添加集成 → **Multi MQTT**。向导共四页：
+设置 → 设备与服务 → 添加集成 → **Multi MQTT**。第一个表单只问 Broker，与官方 MQTT 集成一样：
 
-1. **Broker**——名称、主机、端口、传输方式（TCP/WebSocket）、协议版本。
-2. **凭据**——用户名 / 密码。
-3. **TLS**——CA 证书、客户端证书与私钥（PEM 文本）、TLS 版本、可选项"接受无效证书"。
-4. **高级**——client id、keepalive、birth/will 消息、发现开关与前缀、实体命名空间、重连退避上下限、默认编码。
+1. **Broker**——中枢名称、主机、端口，以及（作为 Broker 设置）用户名、密码、客户端 ID。
+   传输方式、协议版本与 WebSocket 选项在同一个表单的“高级选项”里，纯 TCP 的 Broker 不用再翻页。
+2. **TLS**——CA 证书、客户端证书与私钥（PEM 文本）、TLS 版本、可选“忽略证书校验”。
+3. **高级**——keepalive、在线/遗嘱消息、发现开关与前缀、实体命名空间、重连退避上下限。
 
-提交时若连接失败，会跳回拥有出错字段的页面（TLS 错误回 TLS 页，认证错误回凭据页）。在 Broker 页之后可以点"跳过"直接使用默认值创建 hub。
+提交时的连接问题会把你带回拥有该问题字段的那一张表单。向导没问的选项都还能在中枢条目上的
+**配置**里改，那边按同样的分组重新出现。
 
 条目支持 **配置（options）**（与高级页字段一致）、**重新配置**（改 broker 地址）以及凭据被拒时出现的 **重新认证** 流程。broker 暂时不可达时条目照常加载，hub 显示为"离线"并按指数退避持续重试，不会把条目标记为失败。
 

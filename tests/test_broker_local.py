@@ -1028,6 +1028,36 @@ async def test_websocket_connection(
     assert _wait_connected(hub)
 
 
+async def test_websocket_connection_with_headers(
+    ha_thread: HaThread, broker_local: dict[str, Any]
+) -> None:
+    """A hub that carries WebSocket headers connects.
+
+    The headers reach paho as a mapping: a list of pairs is refused by
+    ``ws_set_options``, and the refusal used to leave every hub with a header
+    configuration unable to connect at all.  Asserting the shape alone would not
+    have caught a paho that accepts the shape and drops it on the wire, so this
+    drives a real handshake with two headers, one of them named the way a broker
+    that needs an authorisation token names it.
+    """
+    if not broker_local.get("ws_port"):
+        pytest.skip("no WebSocket listener configured")
+    hub = _make_hub(
+        ha_thread,
+        broker_local,
+        overrides={
+            "port": broker_local["ws_port"],
+            "transport": "websockets",
+            "ws_path": "/mqtt",
+            "ws_headers": {
+                "Authorization": "Bearer not-checked-by-mosquitto",
+                "X-Multi-Mqtt-Probe": "headers-reach-the-wire",
+            },
+        },
+    )
+    assert _wait_connected(hub)
+
+
 async def test_authentication(
     ha_thread: HaThread, broker_local: dict[str, Any]
 ) -> None:

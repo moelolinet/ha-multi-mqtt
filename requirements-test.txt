@@ -32,8 +32,15 @@
 # WebSocket transport was exercised on a wider range still -- 12.0 connected against
 # the local broker as well -- so the bound is a conservative floor taken from Home
 # Assistant rather than a measured compatibility minimum.
+#
+# ``paho-mqtt`` is stated the same way, and for the same reason, only stronger: every
+# Home Assistant pins the package to one release in its own ``package_constraints.txt``
+# -- 1.6.1 in 2025.1 and 2.1.0 from 2025.11 on -- so a manifest that demands one exact
+# paho fights the host instead of meeting it.  ``>=2.1.0`` accepts the copy a gated
+# Home Assistant ships, and the transport is written against what both 2.1.0 and 2.2.0
+# offer (their ``ws_set_options`` accept a mapping or a callable in both).
 homeassistant==2025.1.4
-paho-mqtt==2.2.0
+paho-mqtt>=2.1.0
 websockets>=13.1
 voluptuous==0.15.2
 # The test harness of Home Assistant, and the exact versions of the test tools

@@ -189,9 +189,22 @@ def test_the_readme_states_the_same_floor_as_the_metadata() -> None:
     )
 
 
-def test_paho_requirement_stays_exact() -> None:
-    """The client library stays pinned: its callback API is a contract."""
-    assert str(_requirement_of("paho-mqtt")) == "==2.2.0"
+def test_the_client_library_is_named_as_a_range_too() -> None:
+    """A pinned paho fights the host the same way a pinned websockets did.
+
+    Every Home Assistant pins ``paho-mqtt`` to one release in its own
+    ``package_constraints.txt`` -- 1.6.1 in 2025.1 and 2.1.0 from 2025.11 on --
+    so demanding one exact version either replaces the copy the host was built
+    against or fails to install, and an unsatisfied requirement takes the whole
+    integration down.  ``>=2.1.0`` accepts the copy every gated core ships.  The
+    lower bound is read from those constraint lines by
+    :func:`tests.core_constraints`, not quoted here from memory, and what the
+    client uses of paho (its callbacks and a mapping of WebSocket headers) is
+    offered by 2.1.0 and 2.2.0 alike.
+    """
+    assert [(spec.operator, spec.version) for spec in _requirement_of("paho-mqtt")] == [
+        (">=", "2.1.0")
+    ], "the client library is a range, so the host keeps its own copy"
 
 
 def test_manifest_version_matches_the_constant() -> None:
