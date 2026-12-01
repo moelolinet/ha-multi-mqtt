@@ -1,25 +1,26 @@
 {
   "$schema": "https://raw.githubusercontent.com/RobertCraigie/pyright/master/config.json-schema.json",
-  "include": ["custom_components", "tests"],
-  "exclude": ["**/__pycache__", "**/.venv*", "_*"],
+  "include": [
+    "custom_components",
+    "tests",
+    "posix_stubs"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    "**/.venv*",
+    "_*",
+    "_*/**"
+  ],
   "typeCheckingMode": "standard",
   "reportMissingImports": "none",
   "reportMissingModuleSource": "none",
   "reportMissingTypeStubs": "none",
-  "reportUnknownMemberType": "none",
-  "reportUnknownParameterType": "none",
-  "reportUnknownArgumentType": "none",
-  "reportUnknownVariableType": "none",
-  "reportGeneralTypeIssues": "none",
-  "reportAttributeAccessIssue": "none",
-  "reportOptionalMemberAccess": "none",
-  "reportArgumentType": "none",
-  "reportAssignmentType": "none",
-  "reportCallIssue": "none",
-  "reportOperatorIssue": "none",
-  "reportReturnType": "none",
-  "reportIndexIssue": "none",
-  "reportFunctionMemberAccess": "none",
-  "reportIncompatibleVariableOverride": "none",
-  "reportInvalidTypeForm": "none"
+  "executionEnvironments": [
+    {
+      "root": "tests",
+      "typeCheckingMode": "basic",
+      "reportAttributeAccessIssue": "none",
+      "reportReturnType": "none"
+    }
+  ]
 }

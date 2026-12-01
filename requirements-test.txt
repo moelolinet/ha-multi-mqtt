@@ -1,12 +1,36 @@
 # Test and lint requirements for the multi_mqtt integration CI.
+#
+# The pin below is the oldest Home Assistant release this component supports,
+# and the whole suite -- every platform, Windows included -- is proven against
+# exactly this version.  Home Assistant has no metadata that names its own
+# test dependencies, so they are spelled out here rather than installed by a
+# constraint file.
+#
+# The integration also runs against 2025.11.x on Linux, where the newest
+# harness works; the newest core's pytest plugin hangs on Windows, so that
+# leg is not part of this file's contract yet (see README, "Development and
+# tests").
 homeassistant==2025.1.4
 paho-mqtt==2.2.0
 websockets==17.4
 voluptuous==0.15.2
-pytest==8.3.4
+# The test harness of Home Assistant, and the exact versions of the test tools
+# it was released against (pytest-homeassistant-custom-component 0.13.205).
 pytest-homeassistant-custom-component==0.13.205
+pytest==8.3.4
 pytest-asyncio==0.24.0
+pytest-aiohttp==1.0.5
 pytest-socket==0.7.0
+syrupy==4.8.0
+freezegun==1.5.1
+requests-mock==1.12.1
+respx==0.22.0
+SQLAlchemy==2.0.36
+# The throwaway TLS material of the local broker.
+cryptography==44.0.0
+# The gates of the workflow.
 ruff==0.17.6
 bandit==1.9.4
-cryptography==44.0.0
+mypy==1.18.2
+# pyright ships as a Node package as well; the CI installs the Python wrapper.
+pyright==1.1.408

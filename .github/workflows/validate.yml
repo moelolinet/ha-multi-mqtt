@@ -67,7 +67,11 @@ jobs:
       - name: Ruff
         run: ruff check custom_components tests && ruff format --check custom_components tests
       - name: Pyright
-        run: npx -y pyright@1.1.399 --project pyrightconfig.json
+        # The same version requirements-test.txt pins, so CI and a developer
+        # machine cannot drift apart.
+        run: pyright --project pyrightconfig.json
+      - name: Mypy
+        run: mypy custom_components/multi_mqtt
       - name: Bandit (HIGH severity)
         run: bandit -q -lll -r custom_components
       - name: pytest
