@@ -268,7 +268,10 @@ def bool_field() -> BooleanSelector:
     return BooleanSelector(BooleanSelectorConfig())
 
 
-class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):
+# ``domain`` is the keyword the HA config-flow machinery reads; the type stub
+# of the base class spells the hook without it, so the keyword is a finding the
+# stubs, not the flow, would have to answer.
+class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportGeneralTypeIssues, reportCallIssue]
     """Handle config, options, re-auth and re-configuration flows."""
 
     VERSION = 1
@@ -838,7 +841,9 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):
             # step) keeps the blocks the draft already holds.
             self._merge(
                 apply_flat_birth_will(
-                    dict(self._answers_of(user_input, self._ADVANCED_SHEET))
+                    # The sheet of this step owns at least one field, so the
+                    # answer of a submission is never ``None`` here.
+                    dict(self._answers_of(user_input, self._ADVANCED_SHEET) or {})
                 )
             )
         config = self._connection_config()
