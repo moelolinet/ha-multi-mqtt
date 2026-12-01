@@ -13,6 +13,7 @@ selector loop instead of re-entering the proactor.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from typing import Any
 
@@ -44,6 +45,26 @@ def _sockets_enabled() -> Iterator[None]:
     yield
 
 
+def _clean_thread_loop() -> None:
+    """Replace a closed loop left in this thread by the previous test.
+
+    pytest-asyncio closes the loop it created when the test that owned it ends,
+    but the policy of the thread keeps pointing at it.  The next test that asks
+    the policy for the current loop then receives a closed one and every
+    ``run_coroutine_threadsafe`` of the integration raises.  Home Assistant's
+    own teardown clears that pointer only on some paths, so the plugin does it
+    unconditionally: after a test the thread gets a fresh loop, which is what a
+    loop-less interpreter would hand out anyway.
+    """
+    policy: Any = asyncio.get_event_loop_policy()
+    try:
+        loop = policy._local._loop
+    except AttributeError:
+        loop = None
+    if loop is not None and loop.is_closed():
+        policy.set_event_loop(policy.new_event_loop())
+
+
 def _sockets_and_loop() -> None:
     """Put the real socket class and the IPv4 resolver back in place.
 
@@ -60,6 +81,11 @@ def pytest_runtest_setup() -> None:
     """Restore real sockets and the selector loop before each test."""
     _sockets_and_loop()
     patch_event_loop_policy()
+
+
+def pytest_runtest_teardown() -> None:
+    """Drop a closed loop so the next test starts from a usable one."""
+    _clean_thread_loop()
 
 
 def pytest_configure(config: Any) -> None:

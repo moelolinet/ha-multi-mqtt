@@ -3,47 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import socket as _socket
 from collections.abc import Callable, Generator
 from typing import Any, ClassVar
 from unittest.mock import patch
 
 import pytest
-from pytest_socket import _true_socket
 
 from custom_components.multi_mqtt.client import MessageData
 from custom_components.multi_mqtt.const import DOMAIN
 from custom_components.multi_mqtt.hub import MultiMqttHub
-
-
-def pytest_runtest_setup() -> None:
-    """Neutralise the socket guard installed by the HA/pytest-socket harness.
-
-    Home Assistant always binds a loopback server, and
-    pytest-homeassistant-custom-component replaces ``socket.socket`` with
-    a guard during test setup.  The suite runs against a local Mosquitto on
-    the loopback interface (and, when explicitly enabled, against the EMQX
-    public test broker), so every host is allowed; the guard is replaced by
-    the plain socket factory and the per-test ``disable_socket`` teardown
-    of pytest-socket is skipped by deselecting its hook (see the
-    ``--force-enable-socket`` option passed from pytest.ini).
-
-    Network I/O stays allowed for the whole session (this is a test
-    harness for a network integration); the ``disable_socket`` teardown
-    of pytest-socket is prevented from re-installing the guard by the
-    ``socketfix_pytest_plugin`` module loaded from pytest.ini.
-
-    The same plugin replaces the event-loop policy factories so the
-    Windows *selector* policy is used: the proactor loop delivers socket
-    data only to awaiters, and the low-water callback of a writer created
-    in an executor thread never fires on it.  The config flow awaits such
-    a writer (``aiohappyeyeballs``), so under the proactor loop the
-    CONNECT packet is never handed to the kernel and every connection
-    times out.  ``asyncio.set_event_loop_policy`` is therefore patched to
-    install the selector policy for the whole suite.
-    """
-    _socket.socket = _true_socket
-
 
 from .broker import broker_info  # noqa: F401  (session fixture: local Mosquitto)
 
@@ -163,7 +131,7 @@ class FakeClient:
 
         return sub_id
 
-    async def async_ack(self, packet: Any, __timeout: float = 5.0) -> int:
+    async def async_ack(self, packet: Any, timeout: float = 5.0) -> int:
         """Mirror the real client: SUBACK/PUBACK/PUBREC completes at once."""
         await asyncio.sleep(0)
         return getattr(packet, "mid", 0) or 0
@@ -258,7 +226,7 @@ def published_payloads(client: FakeClient, topic: str) -> list[Any]:
 @pytest.fixture
 def fake_client_cls() -> Generator[type[FakeClient], None, None]:
     """Patch ``MqttClient`` in the hub with :class:`FakeClient`."""
-    created: ClassVar[list[FakeClient]] = []
+    created: list[FakeClient] = []
 
     def _factory(hass: Any, config: dict[str, Any], *, hub_id: str = "") -> FakeClient:
         client = FakeClient(hass, config, hub_id=hub_id)

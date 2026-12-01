@@ -203,7 +203,10 @@ def restore_real_sockets() -> None:
 
 def _unguard_new_event_loop() -> None:
     """Wrap every policy's ``new_event_loop`` so sockets stay un-guarded."""
-    policies = [asyncio.DefaultEventLoopPolicy]
+    policies = [getattr(asyncio, "DefaultEventLoopPolicy")]  # noqa: B009
+    # The three spellings above use :func:`getattr` on purpose: the names only
+    # exist on the Windows flavour of the type stubs, and a direct attribute
+    # access would be an unresolved symbol for a type checker on Linux.
     for name in ("WindowsSelectorEventLoopPolicy", "WindowsProactorEventLoopPolicy"):
         policy_cls = getattr(asyncio, name, None)
         if policy_cls is not None:
@@ -234,13 +237,19 @@ def selector_policy() -> Any:
     creation stays selector based.
     """
     if not hasattr(asyncio, "WindowsSelectorEventLoopPolicy"):
-        return asyncio.DefaultEventLoopPolicy()
+        return getattr(asyncio, "DefaultEventLoopPolicy")()  # noqa: B009
 
-    class SelectorAsDefault(asyncio.WindowsSelectorEventLoopPolicy):
+    # the Windows-only spelling of the stubs is read through ``getattr`` for
+    # the same reason the two other Windows names in this module are.
+    selector_policy = getattr(asyncio, "WindowsSelectorEventLoopPolicy")  # noqa: B009
+
+    class SelectorAsDefault(selector_policy):
         """Selector loop policy masquerading as the proactor default."""
 
     policy = SelectorAsDefault()
-    policy.__dict__["__class__"] = asyncio.WindowsProactorEventLoopPolicy
+    # ``getattr`` for the proactor name: see :func:`_unguard_new_event_loop`
+    # for why the Windows-only spellings of the asyncio stubs are read that way.
+    policy.__dict__["__class__"] = getattr(asyncio, "WindowsProactorEventLoopPolicy")  # noqa: B009
     policy.__dict__[_SELECTOR_FLAG] = True
     return policy
 
@@ -248,7 +257,8 @@ def selector_policy() -> Any:
 def _is_selector_policy(policy: Any) -> bool:
     """Return True for the masquerading policy above (or a plain selector)."""
     return bool(getattr(policy, _SELECTOR_FLAG, False)) or isinstance(
-        policy, asyncio.WindowsSelectorEventLoopPolicy
+        policy,
+        getattr(asyncio, "WindowsSelectorEventLoopPolicy"),  # noqa: B009
     )
 
 
@@ -266,7 +276,10 @@ def _patch_set_policy() -> None:
         """Swap default/proactor requests for the selector policy."""
         if (
             policy is None
-            or isinstance(policy, asyncio.WindowsProactorEventLoopPolicy)
+            or isinstance(
+                policy,
+                getattr(asyncio, "WindowsProactorEventLoopPolicy"),  # noqa: B009
+            )
             or _is_selector_policy(policy)
         ):
             original(selector_policy())
