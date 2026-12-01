@@ -43,6 +43,7 @@ from .const import (
 )
 from .util import valid_publish_topic, valid_subscribe_topic
 from .vol_defaults import resolve_defaults
+from .voluptuous_compat import UNSET as UNSET_MARKER
 
 # Re-export the HA compatible validators so platform modules can use them.
 string = v_helper.string
@@ -98,20 +99,28 @@ def _template_value(value: Any) -> Any:
     this integration because entity configurations are validated from the loop.
     A configuration that is validated a second time carries the ``Template`` the
     first pass produced; it is re-bound here so the value always belongs to the
-    hass instance that validates it, exactly like the core validator does.
+    hass instance that validates it, exactly like the core validator does.  The
+    instance is taken from the same context helper ``cv.template`` uses, because
+    a template that is compiled against a stand-in for the running instance
+    raises as soon as it renders.
     """
     from homeassistant.helpers import config_validation as cv
+    from homeassistant.helpers.frame import MissingIntegrationFrame
 
     from .entity import _rebind
 
-    hass = getattr(cv, "_hass", None)
+    try:
+        # The same helper ``cv.template`` resolves its instance with.
+        hass = cv._async_get_hass_or_none()  # noqa: SLF001
+    except MissingIntegrationFrame:
+        hass = None
     try:
         validated = cv.template(value)
     except vol.Invalid:
-        if not isinstance(value, template_ish):
+        if not template_ish(value):
             raise
         validated = value
-    if hass is not None and isinstance(validated, template_ish):
+    if hass is not None and template_ish(validated):
         return _rebind(validated, hass)
     return validated
 
@@ -471,7 +480,7 @@ def _marker_default_weight(key: Any) -> int:
     if isinstance(key, vol.In):
         return _DEFAULT_WEIGHTS["in"]
     if isinstance(key, vol.Optional):
-        has_default = getattr(key, "default", vol.UNSET) is not vol.UNSET
+        has_default = getattr(key, "default", UNSET_MARKER) is not UNSET_MARKER
         return _DEFAULT_WEIGHTS["marker"] + (1 if has_default else 0)
     if isinstance(key, str):
         return _DEFAULT_WEIGHTS["string"]

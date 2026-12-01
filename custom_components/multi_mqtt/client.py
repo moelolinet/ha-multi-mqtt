@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import inspect
 import logging
 import os
 import select
@@ -392,8 +391,9 @@ class MqttClient:
     @property
     def protocol(self) -> int:
         """Return the numeric paho protocol constant."""
+        fallback: int = int(mqtt.MQTTv311)
         return PROTOCOL_LOOKUP.get(
-            str(self._config.get(CONF_PROTOCOL, DEFAULT_PROTOCOL)), mqtt.MQTTv311
+            str(self._config.get(CONF_PROTOCOL, DEFAULT_PROTOCOL)), fallback
         )
 
     # ------------------------------------------------------------------
@@ -1233,10 +1233,13 @@ class MqttClient:
         """Publish a message to the broker."""
         if not valid_publish_topic(topic):
             raise MqttPublishError(f"Invalid publish topic: {topic}")
-        data: bytes | str | int | float | None = payload
+        # paho accepts the payload in any of these shapes; a text payload is
+        # encoded here so the codec error names the topic rather than the socket.
+        data: bytes | str | bytearray | int | float | None = payload
+        codec = encoding or DEFAULT_ENCODING
         if isinstance(data, str):
             try:
-                data = data.encode(encoding or DEFAULT_ENCODING)
+                data = data.encode(codec)
             except UnicodeEncodeError as err:
                 raise MqttPublishError(f"Unable to encode payload: {err}") from err
         client = self._paho
@@ -1293,7 +1296,7 @@ class MqttClient:
             if not echo.done():
                 echo.set_result(True)
 
-        unsub = await self.async_subscribe(topic, _on_pong, qos=0)
+        sub_id = await self.async_subscribe(topic, _on_pong, qos=0)
         try:
             await self.async_publish(topic, "ping", qos=0, retain=True)
             try:
@@ -1302,9 +1305,7 @@ class MqttClient:
                 return False
         finally:
             await self.async_publish(topic, None, qos=0, retain=True)
-            result = unsub()
-            if inspect.isawaitable(result):
-                await result
+            await self.async_unsubscribe_id(sub_id)
 
     async def async_publish_offline_birth_now(self) -> None:
         """Publish the offline birth message while still connected."""
@@ -1668,8 +1669,8 @@ class MqttClient:
         topic: str,
         qos: int,
         options: dict[str, Any] | None,
-    ) -> None:
-        """Send a SUBSCRIBE (with optional MQTT5 subscription options)."""
+    ) -> int:
+        """Send a SUBSCRIBE and return its result code."""
         if options and self.protocol == mqtt.MQTTv5:
             sub_options = mqtt.SubscribeOptions(
                 qos=qos,
@@ -1682,13 +1683,14 @@ class MqttClient:
             result = client.subscribe(topic, qos=qos)
         rc = result[0] if isinstance(result, tuple) else result
         rc_int = int(getattr(rc, "value", rc))
-        if rc_int == 0 and isinstance(result, tuple) and result[1] is not None:
+        mid: Any = result[1] if isinstance(result, tuple) else None
+        if rc_int == 0 and mid is not None:
             # paho reports the packet identifier of the SUBSCRIBE it queued, but it
             # hands that identifier out only to the caller of a packet it could
             # write inline.  For a queued packet the filters are lined up here and
             # matched against the outbound queue when the packet leaves (see
             # :func:`note_subscribe_sent`).
-            mid = int(result[1])
+            mid = int(mid)
             client._mm_pending_subscribes.appendleft((mid, topic))  # noqa: SLF001
             open_subscriptions(client)[mid] = topic
         return rc_int

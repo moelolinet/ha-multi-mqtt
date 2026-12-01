@@ -13,11 +13,12 @@ from typing import Any
 
 import voluptuous as vol
 from voluptuous.humanize import humanize_error as _humanize_error
+from voluptuous.schema_builder import UNDEFINED
 
 #: The sentinel of a marker that carries no default.  ``Optional.default`` is
-#: ``Ellipsis`` when the schema author gave none, which is what ``UNSET`` spells
-#: in the releases that name it.
-UNSET: Any = getattr(vol, "UNSET", Ellipsis)
+#: ``voluptuous.schema_builder.UNDEFINED`` -- spelled ``Ellipsis`` in
+#: older releases -- when the schema author gave none, which is what ``UNSET`` names.
+UNSET: Any = getattr(vol, "UNSET", UNDEFINED)
 
 #: ``voluptuous.humanize.humanize_error``, spelled through the root namespace.
 humanize_error = _humanize_error

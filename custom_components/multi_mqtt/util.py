@@ -84,7 +84,7 @@ async def render_template(
         return None
 
 
-def publish_payload(value: Any) -> str | bytes | None:
+def publish_payload(value: Any) -> str | bytes | bytearray | None:
     """Normalise a payload for publishing."""
     if isinstance(value, (str, bytes, bytearray)) or value is None:
         return value

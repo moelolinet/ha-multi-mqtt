@@ -41,6 +41,7 @@ from homeassistant.loader import async_get_integration
 from .config_schema import CONF_HUB
 from .const import DATA_HUBS, DATA_YAML, DATA_YAML_HANDLES, DOMAIN
 from .hub import MultiMqttHub
+from .voluptuous_compat import humanize_error
 
 _NO_SCAN_INTERVAL = timedelta(seconds=0)
 
@@ -165,7 +166,7 @@ def _yaml_blocks(config: ConfigType | None) -> list[ConfigType]:
         return [dict(block) for block in YAML_SCHEMA(raw)]
     except vol.Invalid as err:
         raise HomeAssistantError(
-            f"Invalid multi_mqtt YAML configuration: {vol.humanize_error(raw, err)}"
+            f"Invalid multi_mqtt YAML configuration: {humanize_error(raw, err)}"
         ) from err
 
 

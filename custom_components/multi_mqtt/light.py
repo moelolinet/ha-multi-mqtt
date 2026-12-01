@@ -1161,7 +1161,7 @@ class MqttLight(MultiMqttPlatformEntity, RestoreEntity, LightEntity):
                 self.add_subscription(
                     key,
                     self._attribute_message_received,
-                    self._tracked_attributes(key),
+                    self._classic_tracked_attributes(key),
                 )
             return
         self.add_subscription(
@@ -1180,7 +1180,7 @@ class MqttLight(MultiMqttPlatformEntity, RestoreEntity, LightEntity):
             },
         )
 
-    def _tracked_attributes(self, key: str) -> set[str]:
+    def _classic_tracked_attributes(self, key: str) -> set[str]:
         """Return the entity attributes one classic topic may change."""
         return {
             CONF_BRIGHTNESS_STATE_TOPIC: {"_attr_brightness"},
@@ -1269,8 +1269,9 @@ class MqttLight(MultiMqttPlatformEntity, RestoreEntity, LightEntity):
 
     def _flash_payload(self, kwargs: dict[str, Any]) -> dict[str, int]:
         """Return the classic ``identify`` payload asking for a flash."""
+        flash = str(kwargs.get(ATTR_FLASH, ""))
         duration = self._flash_times.get(
-            kwargs.get(ATTR_FLASH), self._flash_times.get(CONF_FLASH_TIME_SHORT, 2)
+            flash, self._flash_times.get(CONF_FLASH_TIME_SHORT, 2)
         )
         return {"identify": duration * 1000}
 
