@@ -45,13 +45,25 @@ single broker and the two never share a connection.
 
 ### Requirements
 
-- Home Assistant **2025.11.2** or newer. That is the minimum declared in
-  `hacs.json` and `manifest.json`, and it is also the version CI installs and
-  the test suite runs against, so the gate tests exactly what the metadata
-  promises.
+- Home Assistant **2025.1.4** or newer. That is the minimum declared in
+  `hacs.json`, and the test suite runs against that release as well as against
+  2025.11.x, 2025.12.x and 2026.2.x, so the gate tests what the metadata
+  promises instead of promising more than it measures.
 - Python 3.12+ (HA 2025.x requirement).
-- `paho-mqtt==2.2.0` and `websockets==17.4` are installed by HA from the
-  manifest requirements.
+- `paho-mqtt==2.2.0` and `websockets>=13.1` are installed by HA from the
+  manifest requirements. The websockets requirement names a lower bound and no
+  upper bound on purpose. Home Assistant stopped depending on the package in
+  2026.x, its base image still carries 15.0.1, and an install of our own choice
+  can therefore land on a host that already has a different copy: a single pin
+  would either replace the version the host was built and tested against or fail
+  to install at all, and an unsatisfied requirement makes the whole integration,
+  its config wizard included, fail to load. The lower bound is the floor that
+  every Home Assistant this suite gates against carries in its own
+  `package_constraints.txt` -- 2025.1.4 constrains the package to `>=13.1` and
+  2025.11 on to `>=15.0.1`, and a `>=13.1` accepts both -- so a host neither has to
+  move its copy downwards for us nor is forced to replace it. The integration was
+  exercised with older copies still (12.0 connected against the local broker), so
+  the bound is a conservative floor rather than a measured compatibility minimum.
 
 ### Install with HACS
 
@@ -194,9 +206,12 @@ the ports above answers, and reuses a broker you already have otherwise.
 
 Two platform notes, both recorded honestly rather than hidden:
 
-- Home Assistant 2025.11.x cannot run the suite on Windows (its pytest
-  plugin hangs there), so the newest-release leg of the CI matrix runs on
-  Linux only; the pinned 2025.1.4 leg covers every platform.
+- The newest cores (2025.11 up to 2026.2) need their pytest plugin to import
+  `turbojpeg`, which Home Assistant has started to require for the `camera`
+  platform; on Windows the suite therefore installs `PyTurboJPEG` as well.  A
+  real Home Assistant brings that dependency itself, and a Home Assistant that
+  cannot load the native library only logs a warning, so this affects the test
+  harness and not the integration.
 - On Windows the test harness pins the selector event loop through
   `tests/harness.py` + `tests/socketfix_plugin.py`, because the proactor loop
   behaves differently under the threaded timeout of pytest.
@@ -249,9 +264,9 @@ MIT — see [LICENSE](LICENSE).
 
 ### 运行要求
 
-- Home Assistant **2025.11.2** 及以上：这是 `hacs.json` 与 `manifest.json` 声明的最低版本，也是 CI 安装、测试套件实际运行的版本，两边保持一致。
+- Home Assistant **2025.1.4** 及以上：这是 `hacs.json` 声明的最低版本，测试套件也确实在该版本上跑通，另外还在 2025.11.x、2025.12.x、2026.2.x 上各跑过一遍。
 - Python 3.12+。
-- 依赖 `paho-mqtt==2.2.0`、`websockets==17.4`，由 HA 按 manifest 自动安装。
+- 依赖 `paho-mqtt==2.2.0`、`websockets>=13.1`，由 HA 按 manifest 自动安装。websockets 只写下限、不写上限：HA 自 2026.x 起不再依赖该包，但它的基础镜像里仍然带着 15.0.1，于是我们自己声明的版本很可能装进一台已经有另一份 websockets 的机器。把版本钉死，要么覆盖掉宿主经过构建与测试的那一份，要么干脆装不上——而 requirements 装不上会让整个集成（包括配置向导）加载失败并返回 500。下限就是被门控的每一个 HA 都在自己的 `package_constraints.txt` 里写着的那条：2025.1.4 约束为 `>=13.1`，2025.11 及之后约束为 `>=15.0.1`，两者都满足 `>=13.1`，所以宿主既不需要为了我们降级，也不会被迫换掉自己那一份（这几个数字由 `tests/core_constraints.py` 从 wheel 与官方 tag 里读出、由 `tests/test_core_contract.py` 断言，不是口头声明）。本集成实际测过的范围更宽（12.0 在本地 broker 上也连接成功），所以这是一个保守下限，不是实测出来的兼容性最低要求。
 
 ### HACS 安装
 
