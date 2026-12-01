@@ -45,8 +45,8 @@ import logging
 import re
 import threading
 import weakref
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import Any, Final, cast
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from typing import Any, Final, Protocol, cast, runtime_checkable
 
 import voluptuous as vol
 from homeassistant.components.sensor import ATTR_LAST_RESET
@@ -316,6 +316,160 @@ def add_template_owner(value: template.Template, owner: entity.Entity | object) 
         owners.append(ref)
 
 
+_WRAPPER_TYPES: tuple[type, ...] = ()
+
+
+@runtime_checkable
+@runtime_checkable
+class _TemplateOwner(Protocol):
+    """What the preparation needs from a wrapper of a template."""
+
+    @property
+    def hass(self) -> HomeAssistant | None:
+        """Return the hass instance of the entity that renders the template."""
+
+
+def _wrapper_types() -> tuple[type, ...]:
+    """Return the renderer classes of this module.
+
+    The classes are declared further down the module than the walk that needs
+    them, so the pair is resolved the first time the walk runs.
+    """
+    global _WRAPPER_TYPES  # noqa: PLW0603
+    if not _WRAPPER_TYPES:
+        _WRAPPER_TYPES = (MqttCommandTemplate, MqttValueTemplate)
+    return _WRAPPER_TYPES
+
+
+def _is_wrapper(item: Any) -> bool:
+    """Return True for a template renderer of this integration."""
+    return type(item) in _wrapper_types()
+
+
+_OPAQUE_TYPES: tuple[type, ...] = (
+    template.Template,
+    template.TemplateStateFromEntityId,
+    template.AllStates,
+    template.DomainStates,
+    template.StateTranslated,
+)
+
+
+def _opaque(item: Any) -> bool:
+    """Return True for a node whose attributes are not the values it holds.
+
+    A template, a state accessor of a template and the state proxies of the
+    template helpers answer an unknown attribute with a domain lookup, so a
+    probe for the instance dictionary of such an object raises instead of
+    returning nothing.  None of those kinds holds a renderer: a template is
+    reached through the wrapper that wraps it.
+    """
+    return isinstance(item, _OPAQUE_TYPES)
+
+
+def _descend(item: Any) -> list[Any]:
+    """Return the values a node of a walk hands over to the next step.
+
+    Only a real dictionary is read here: a mapping that is not one -- the
+    header container of a client library, for instance -- can refuse to be
+    iterated at all.
+    """
+    if isinstance(item, dict):
+        return list(item.values())
+    if isinstance(item, (str, bytes)):
+        return []
+    if isinstance(item, (list, tuple, set, frozenset)):
+        return list(item)
+    # A renderer hands its template to the walk -- that is what the
+    # preparation compiles -- and the preparation gives it back its entity,
+    # which the walk of an entity finds again through the owner of the wrapper.
+    if _is_wrapper(item):
+        # A renderer of this module hands over its own internals.
+        return [item.template, item._entity]  # noqa: SLF001
+    return []
+
+
+def _children(item: Any) -> list[Any]:
+    """Return the values *item* holds, tolerating objects that refuse a probe.
+
+    A node hands its values over twice over: as the elements of a container or
+    the template of a renderer (see :func:`_descend`), and as the public
+    instance attributes of an object.  The attributes of a renderer are
+    followed because the preparation looks only at the templates an entity
+    reaches through them, while the owner of a renderer -- the entity, usually
+    -- brings the walk back to the renderers the configuration does not name.
+    """
+    try:
+        values = _descend(item)
+    except Exception:
+        return []
+    if isinstance(item, (str, bytes, int, float, complex, bool, type)):
+        return values
+    if _opaque(item):
+        return values
+    try:
+        attributes = list(vars(item).items())
+    except Exception:
+        return values
+    for name, attribute in attributes:
+        if name.startswith("__"):
+            continue
+        try:
+            if callable(attribute):
+                continue
+        except Exception:  # noqa: S112
+            continue
+        values.append(attribute)
+    return values
+
+
+def _walk(value: Any) -> Iterator[Any]:
+    """Yield every node reachable from *value*, once.
+
+    A platform stores its renderers in its own attributes rather than in the
+    configuration mapping, so the walk reads the instance attributes of the
+    objects it reaches as well, including the private ones: a platform keeps
+    its renderers there.  What the walk does not follow is the bookkeeping of
+    Home Assistant itself -- the dunders of an object -- and a callable, which
+    is a bound method of an object rather than a value it presents.  Every
+    probe is guarded, because a node the walk cannot read is a node that
+    cannot hold a renderer of this integration: a mapping that is not a
+    dictionary can refuse to be iterated, and an object that answers an unknown
+    attribute with a lookup of its own raises on a probe for its attributes.
+    """
+    seen: set[int] = set()
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        # A wrapper is yielded once: the entity that reaches it first is the
+        # entity it belongs to, so a later node must not take its owner away.
+        yield item
+        for child in _children(item):
+            if id(child) not in seen:
+                stack.append(child)
+
+
+def refresh_template_owners(owner: Any) -> None:
+    """Give *owner* to every renderer reachable from it.
+
+    The owner registry is keyed by the template object, so it cannot name a
+    renderer that wraps no template: the optional feature of a platform keeps
+    such a renderer until a payload gives it one.  Walking the entity lets the
+    preparation below name those renderers too, which is what keeps a platform
+    that hands over a fresh renderer -- instead of rebinding the old one --
+    from losing the entity, and with it the hass instance and the ``this``
+    variable, of its templates.
+    """
+    for node in _walk(owner):
+        if _is_wrapper(node):
+            # The walk owns every renderer it binds, so it may use the hook the
+            # renderers keep for it.
+            node._bind_owner(owner)  # noqa: SLF001
+
+
 async def async_prepare_config_templates(config: Mapping[str, Any]) -> None:
     """Bind and compile every template an entity renders.
 
@@ -324,12 +478,21 @@ async def async_prepare_config_templates(config: Mapping[str, Any]) -> None:
     otherwise the first render trips the assertion of the helper.  The templates
     of the configuration and every wrapper registered for them are prepared here
     once, off the event loop.  A template that is prepared already is left alone.
+
+    The walk of the entity hands the context to its renderers first, so those
+    renderers take part in the pass below with the templates they wrap.
     """
+    subject = config.get("entity")
+    if isinstance(subject, MultiMqttEntity):
+        refresh_template_owners(subject)
     pending: list[template.Template] = []
     for value in _iter_templates(config):
         for owner in _template_owners(value):
-            if owner.hass is not None and value.hass is not owner.hass:
-                value.hass = owner.hass
+            if not isinstance(owner, _TemplateOwner):
+                continue
+            owner_hass = owner.hass
+            if owner_hass is not None and value.hass is not owner_hass:
+                value.hass = owner_hass
         if value.hass is not None and not value.is_static:
             pending.append(value)
     if pending:
@@ -362,12 +525,12 @@ def _iter_templates(value: Any) -> Iterator[template.Template]:
                 seen.add(id(item))
                 yield item
             continue
-        if isinstance(item, Mapping):
-            stack.extend(item.values())
-        elif isinstance(item, (list, tuple, set, frozenset)) or (
-            isinstance(item, Sequence) and not isinstance(item, (str, bytes))
-        ):
-            stack.extend(item)
+        stack.extend(_descend(item))
+        if _is_wrapper(item):
+            # The entity of a renderer is reached by the walk above rather
+            # than through the registry here: a renderer that wraps no
+            # template is not in the registry at all.
+            continue
 
 
 def _rebind(value: template.Template, hass: HomeAssistant) -> template.Template:
@@ -497,7 +660,9 @@ def convert_outgoing_mqtt_payload(payload: Any) -> Any:
     """Publish text payloads that look like bytes literals as bytes."""
     if isinstance(payload, str) and payload.startswith(("b'", 'b"')):
         try:
-            return bytes(payload.encode("utf-8")[1:-1].decode("unicode_escape"))
+            return (
+                payload.encode("utf-8")[1:-1].decode("unicode_escape").encode("latin-1")
+            )
         except UnicodeError:
             pass
     return payload
@@ -547,7 +712,40 @@ class MqttValueTemplateError(HomeAssistantError):
         )
 
 
-class MqttCommandTemplate:
+def render_command_or_none(
+    renderer: MqttCommandTemplate | None,
+    value: Any = None,
+    variables: Mapping[str, Any] | None = None,
+) -> Any:
+    """Render *value* through *renderer*, which may be absent.
+
+    A platform that can live without its command topic keeps no renderer at
+    all; every place that renders one therefore has to answer the same question
+    -- what is the payload when the template was never configured -- and the
+    answer of the renderer itself is the value it was handed.
+    """
+    if renderer is None:
+        return value
+    return renderer.async_render(value, variables)
+
+
+def render_value_or_none(
+    renderer: MqttValueTemplate | None,
+    payload: Any,
+    default: Any = UNSET,
+    variables: Mapping[str, Any] | None = None,
+) -> Any:
+    """Render *payload* through *renderer*, which may be absent.
+
+    Without a renderer the payload is what was received, exactly as the
+    renderer of a platform that configured no template hands it back.
+    """
+    if renderer is None:
+        return payload if default is UNSET else default
+    return renderer.async_render_with_possible_json_value(payload, default, variables)
+
+
+class MqttCommandTemplate(_TemplateOwner):
     """Render an outgoing payload through a command template."""
 
     def __init__(
@@ -563,6 +761,19 @@ class MqttCommandTemplate:
         if isinstance(command_template, template.Template):
             # Templates are prepared by ``MultiMqttEntity.async_added_to_hass``.
             add_template_owner(command_template, self)
+
+    def _bind_owner(self, owner: Any) -> None:
+        """Remember that *owner* renders this template.
+
+        The preparation of an entity hands the entity to every renderer it
+        reaches while it walks the entity.  The owner registry is keyed by the
+        template object, so a renderer that wraps no template -- the optional
+        feature of a platform that has not been given one yet -- cannot be
+        named by that registry at all; the entity kept here is what lets the
+        template a platform installs later inherit the hass instance of its
+        owner and the ``this`` variable of its entity.
+        """
+        self._entity = owner
 
     @property
     def hass(self) -> HomeAssistant | None:
@@ -609,7 +820,7 @@ class MqttCommandTemplate:
             ) from err
 
 
-class MqttValueTemplate:
+class MqttValueTemplate(_TemplateOwner):
     """Render an incoming payload through a value template."""
 
     def __init__(
@@ -624,6 +835,19 @@ class MqttValueTemplate:
         if isinstance(value_template, template.Template):
             # Templates are prepared by ``MultiMqttEntity.async_added_to_hass``.
             add_template_owner(value_template, self)
+
+    def _bind_owner(self, owner: Any) -> None:
+        """Remember that *owner* renders this template.
+
+        The preparation of an entity hands the entity to every renderer it
+        reaches while it walks the entity.  The owner registry is keyed by the
+        template object, so a renderer that wraps no template -- the optional
+        feature of a platform that has not been given one yet -- cannot be
+        named by that registry at all; the entity kept here is what lets the
+        template a platform installs later inherit the hass instance of its
+        owner and the ``this`` variable of its entity.
+        """
+        self._entity = owner
 
     @property
     def hass(self) -> HomeAssistant | None:
@@ -816,11 +1040,13 @@ def write_state_request(subject: entity.Entity) -> None:
         if isinstance(hass.data.get(DOMAIN), Mapping)
         else None,
     ):
-        if callable(getattr(candidate, "write_state_request", None)):
-            candidate.write_state_request(subject)
+        write = getattr(candidate, "write_state_request", None)
+        if callable(write):
+            write(subject)
             return
-        if callable(getattr(candidate, "async_request", None)):
-            hass.async_create_task(candidate.async_request(subject))
+        request = getattr(candidate, "async_request", None)
+        if callable(request):
+            hass.async_create_task(request(subject))
             return
     _global_write_requests(hass).write_state_request(subject)
 
@@ -902,8 +1128,8 @@ def discovery_service_existing_entities(
     registry = hub.discovery.registry if hub.discovery is not None else None
     if registry is None:
         return payloads
-    for (component, _node_id, _object_id), entries in registry.discovered.items():
-        if component != platform_name:
+    for ledger_key, entries in registry.discovered.items():
+        if ledger_key[0] != platform_name:
             continue
         for entry in entries.values():
             config = dict(entry["config"])
@@ -2036,7 +2262,8 @@ def _platform_registry(
     per_platform = per_entry.setdefault("entity_platforms", {})
     with _LOCK:
         return per_platform.setdefault(
-            platform_name, {"unsub": None, "hashes": {}, "entities": {}}
+            platform_name,
+            {"unsub": None, "hashes": {}, "entities": {}},
         )
 
 
@@ -2190,8 +2417,33 @@ def get_hub(hass: HomeAssistant, entry: ConfigEntry) -> MultiMqttHub:
 
 
 def current_platform(hass: HomeAssistant, platform_name: str) -> EntityPlatform | None:
-    """Return the entity platform of one of our platforms, when it is loaded."""
-    return _platform_registry(hass).get(platform_name)
+    """Return the entity platform of one of our platforms, when it is loaded.
+
+    The bookkeeping of a platform is the one place that pairs the platform with
+    the name it was set up under, so it is read back from there rather than
+    guessed from the platform objects of Home Assistant, which name the domain
+    only (and therefore cannot tell this integration from another one).
+    """
+    domain = _platform_domain(platform_name)
+    for per_hub in _platform_records(hass).get(domain, {}).values():
+        if not isinstance(per_hub, dict):
+            continue
+        for key in ("platform_name", "alias"):
+            if key not in per_hub:
+                continue
+            platform = per_hub.get("entity_platform")
+            if isinstance(platform, EntityPlatform):
+                return platform
+    return None
+
+
+def _platform_records(hass: HomeAssistant) -> dict[str, Any]:
+    """Return the per-domain bookkeeping of the platforms of this integration."""
+    integration = hass.data.get(DOMAIN)
+    if not isinstance(integration, dict):
+        return {}
+    records = integration.get("platforms")
+    return records if isinstance(records, dict) else {}
 
 
 def platform_entities(hass: HomeAssistant, platform_name: str) -> list[entity.Entity]:
@@ -2494,12 +2746,13 @@ class MultiMqttPlatformEntity(MultiMqttEntity):
     def _template_context(self) -> dict[str, Any]:
         """Return the values whose templates have to be prepared.
 
-        The configuration carries the templates of a schema; a platform that
-        builds its own template (an empty default, for instance) hands the wrapper
-        to the shared registry instead, so the two together are everything this
-        entity renders.
+        The configuration carries the templates of a schema and the entity
+        itself carries every renderer a platform built while it applied that
+        schema, so the two together are everything this entity renders.  The
+        preparation walks the entity to find the renderers that wrap no
+        template yet and therefore are not named by the registry.
         """
-        return {"config": self._config}
+        return {"entity": self, "config": self._config}
 
     @property
     def config(self) -> ConfigType:
@@ -2629,11 +2882,19 @@ async def async_setup_platform_entry(
     book = _platform_bookkeeping(hass, domain, hub.hub_id)
     book["entity_type"] = entity_type
     book["add_entities"] = async_add_entities
+    book["platform_name"] = platform_name
     entity_platform: EntityPlatform | None = getattr(
         async_add_entities, "__self__", None
     )
     if isinstance(entity_platform, EntityPlatform):
+        # Home Assistant caches the platform of a component, so a reload hands
+        # the same object again: the record simply keeps pointing at it.
         book["entity_platform"] = entity_platform
+    else:
+        # A setup that cannot name its platform (a hand-made add-entities
+        # callback) owns the record alone; a stale platform of an earlier setup
+        # would otherwise still answer to ``current_platform``.
+        book.pop("entity_platform", None)
 
     @callback
     def _async_handle_update(msg_platform: str, config: ConfigType) -> None:
@@ -2701,7 +2962,7 @@ async def async_setup_platform_entry(
         # ``async_add_entities`` is a coroutine when the platform was created
         # by Home Assistant; this handler is a callback, so schedule it.
         result = (
-            entity_platform.async_add_entities([new_entity])
+            entity_platform.async_add_entities([new_entity])  # pyright: ignore[reportOptionalMemberAccess]
             if isinstance(entity_platform, EntityPlatform)
             else async_add_entities([new_entity])
         )
@@ -2798,7 +3059,7 @@ async def async_setup_platform_entry(
                 new_config[CONF_UNIQUE_ID] = unique_id
             new_entity = entity_type(hass, hub, new_config, None)
             result = (
-                entity_platform.async_add_entities([new_entity])
+                entity_platform.async_add_entities([new_entity])  # pyright: ignore[reportOptionalMemberAccess]
                 if isinstance(entity_platform, EntityPlatform)
                 else async_add_entities([new_entity])
             )
@@ -2990,29 +3251,11 @@ def _shared_blocks() -> tuple[VolSchemaType, ...]:
     return _COMMON_PLATFORM_BLOCKS
 
 
-# ---------------------------------------------------------------------------
-# convenience validators used by the platform modules
-# ---------------------------------------------------------------------------
-CONF_AVAILABILITY_PAYLOAD_ON: Final = "payload_available"
-CONF_AVAILABILITY_PAYLOAD_OFF: Final = "payload_not_available"
+#: The expiry of a sensor state and the keys an availability block may name its
+#: payloads with.  The platforms read them through this module, which is the
+#: namespace they know; :mod:`custom_components.multi_mqtt.keys` owns the values.
 CONF_EXPIRE_AFTER: Final = "expire_after"
-#: keys the availability block of an entity configuration may use
-AVAILABILITY_KEYS: Final = frozenset(
-    {
-        "payload_available",
-        "payload_not_available",
-    }
-)
-
-#: Availability payload keys used by the platforms that report their own
-#: availability (binary sensor, device tracker, ...).
-CONF_PAYLOAD_AVAILABLE: Final = "payload_available"
-CONF_PAYLOAD_NOT_AVAILABLE: Final = "payload_not_available"
-
-#: ``cv.boolean``/``cv.string``/``cv.template``/``cv.time_period``/``cv.icon``/
-#: ``cv.url``/``cv.positive_int``/``cv.is_regex``/``cv.ensure_list`` are all
-#: available through the :data:`cv` namespace defined above.
-CONF_OPTIMISTIC: Final = "optimistic"
+AVAILABILITY_KEYS: Final = frozenset({"payload_available", "payload_not_available"})
 
 PAYLOAD_SCHEMA = vol.Any(str, bytes, bytearray, int, float, None)
 
