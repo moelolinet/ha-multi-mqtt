@@ -704,7 +704,10 @@ def _read_retained(
     store does.  A tolerant read therefore reopens the filter *live_reads* times
     in a row and takes the last answer: a store that holds the state answers with
     it however often the filter goes back up, a store that holds none answers with
-    silence, and a copy of the moment is answered once.
+    silence, and a copy of the moment is answered once.  An absence repeats that
+    round rather than judging it once: a service that is slow on the internet has
+    one more copy to hand out, never an endless supply of them, and a store that
+    was emptied keeps the silence it answered with.
     """
     # The failure text of a round names the deliveries of that round, so the
     # first ask of it remembers where the round began.
@@ -730,10 +733,11 @@ def _read_retained(
             )
         if payload is None:
             # An emptied topic is answered with silence, which carries no flag at
-            # all.  Silence is what the asks behind the first of them prove: the
-            # copy of an emptying that was still on its way answers the first of
-            # them alone, and a store that holds nothing answers none of them.
-            if stored is None:
+            # all.  A copy of the emptying that is still on its way answers one of
+            # the asks of a round, so the round of an absence is repeated: a store
+            # that has taken the emptying answers every round with silence, and a
+            # slow service only ever has one more copy left to hand out.
+            if stored is None and (reads == 1 or attempt > 0):
                 return reader["seen"][topic]
         elif stored == payload and (retained or tolerant):
             return reader["seen"][topic]
