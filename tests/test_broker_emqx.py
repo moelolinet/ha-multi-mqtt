@@ -67,6 +67,16 @@ _CONNECT_ATTEMPTS = 2
 #: how long a hub waits for its first CONNACK over the internet
 _CONNECT_TIMEOUT = float(os.environ.get("MULTI_MQTT_EMQX_TIMEOUT", "45"))
 
+#: how long one round trip of the public broker may take: the publish that puts a
+#: copy into it, the delivery that confirms it, the subscription that reads it and
+#: the answer the broker sends back are four trips of the same internet path, so a
+#: read of the store needs a window a broker on the local network is never given.
+#: The value bounds one ask; the read of the helper still asks three times.
+_RETAINED_TIMEOUT = float(os.environ.get("MULTI_MQTT_EMQX_RETAINED_TIMEOUT", "30"))
+
+#: how often a tolerant read reopens the filter behind its first ask
+_LIVE_READS = int(os.environ.get("MULTI_MQTT_EMQX_LIVE_READS", "2"))
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("MULTI_MQTT_SKIP_EMQX") == "1",
     reason="set MULTI_MQTT_SKIP_EMQX=1 to skip the public-broker cases",
@@ -186,5 +196,23 @@ def test_emqx_retained_message(
     # own deviation and not a defect of the client.  The payload is still
     # required; only the flag is tolerated, and the failure text names it.
     _wait_publish(emqx_hub, topic, "kept", qos=1, retain=True)
-    _read_retained(emqx_reader, topic, b"kept", require_retain_flag=False)
-    _clear_retained(emqx_reader, topic, require_retain_flag=False)
+    # The round trips of the read get the window of `_RETAINED_TIMEOUT` rather
+    # than the ten seconds a broker on the local network is answered in, and
+    # the tolerant read reopens the filter twice behind its first ask, which
+    # takes the copy of the publish that emptied the topic out of the answer
+    # without a fifth trip of the same internet path.
+    _read_retained(
+        emqx_reader,
+        topic,
+        b"kept",
+        timeout=_RETAINED_TIMEOUT,
+        require_retain_flag=False,
+        live_reads=_LIVE_READS,
+    )
+    _clear_retained(
+        emqx_reader,
+        topic,
+        timeout=_RETAINED_TIMEOUT,
+        require_retain_flag=False,
+        live_reads=_LIVE_READS,
+    )

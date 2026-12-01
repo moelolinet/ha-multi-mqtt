@@ -195,6 +195,24 @@ class Collector:
             return (payload or None, True)
         return None
 
+    def next_delivery(self, topic: str) -> tuple[bytes | None, bool] | None:
+        """Return the next delivery of *topic*, whatever flag it carries.
+
+        The twin of :meth:`next_copy` for a reader that cannot recognise a copy of
+        the store by its RETAIN flag, because the broker it reads clears that flag
+        on the copy it hands out with a subscription.  Such a reader has the state
+        it asked for in hand before the filter goes back up and waits for the
+        answer of that reopening alone: the first delivery of the topic behind the
+        release is what the broker has to say about the state.
+        """
+        for index in range(self._untouched, len(self.messages)):
+            name, payload, _qos, retain = self.messages[index]
+            if name != topic:
+                continue
+            self._untouched = index + 1
+            return (payload or None, retain)
+        return None
+
     def skip_taken(self) -> None:
         """Accept every delivery that a wait has already taken as read."""
         self._untouched = max(self._untouched, self._taken)
@@ -600,7 +618,13 @@ def _reader_collector(reader: dict[str, Any], topic: str) -> Collector:
     return collector
 
 
-def _retained_of(reader: dict[str, Any], topic: str) -> tuple[bytes | None, bool]:
+def _retained_of(
+    reader: dict[str, Any],
+    topic: str,
+    *,
+    timeout: float = 10.0,
+    by_flag: bool = True,
+) -> tuple[bytes | None, bool]:
     """Return the message the broker stores for *topic*, or None when it stores
     nothing.
 
@@ -617,6 +641,15 @@ def _retained_of(reader: dict[str, Any], topic: str) -> tuple[bytes | None, bool
     the next flagged delivery.  A filter whose message was emptied is answered with
     an empty payload, which a broker that stores nothing at all answers with
     silence.
+
+    *by_flag* is how the answer is recognised.  The brokers of the local suite set
+    the RETAIN flag of the copy they send with the subscription, and the wait
+    below looks for a flagged delivery.  A shared public broker that clears that
+    flag leaves nothing to look for by flag: a read of such a broker knows the
+    state it asked for before the filter goes back up, so *by_flag* False takes
+    the first delivery behind the release of the filter as the answer, whatever
+    flag it carries.  Such a read reports the state of the store and not the flag
+    of the copy that carried it, and the flag is what the local suite proves.
     """
     collector = _reader_collector(reader, topic)
     _unsubscribe(reader["hub"], collector)
@@ -624,9 +657,10 @@ def _retained_of(reader: dict[str, Any], topic: str) -> tuple[bytes | None, bool
     # not the broker this read asks about: the read starts behind those deliveries.
     collector.skip_taken()
     _reader_collector(reader, topic)
-    deadline = time.monotonic() + 10.0
+    next_of = collector.next_copy if by_flag else collector.next_delivery
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        copy = collector.next_copy(topic)
+        copy = next_of(topic)
         if copy is not None:
             return copy
         time.sleep(POLL_INTERVAL)
@@ -639,53 +673,131 @@ def _read_retained(
     payload: bytes | None,
     *,
     attempts: int = 3,
+    timeout: float = 10.0,
     require_retain_flag: bool = True,
+    live_reads: int = 0,
 ) -> Collector:
     """Require that the broker stores *payload*, or nothing, for *topic*.
 
     The publish that puts a copy into the broker and the publish that takes it
     out again are messages like any other, and a broker that is slow to answer
-    one of them has not answered it at all; the read therefore is taken up to
-    *attempts* times before the state of the broker counts as different from
-    what the caller asked for.
+    one of them has not answered it at all.  *attempts* therefore says how often
+    the state is asked for again and *timeout* how long one ask waits for the
+    answer.  A shared service needs both wider than a broker on the local
+    network: an answer of the former travels a round trip across the internet,
+    and a read that gives up while that round trip is still open measures the
+    latency of the path rather than the store of the service.
 
     *require_retain_flag* says whether a copy that reaches the reader without
     the RETAIN flag counts as a stored message.  The brokers of the local suite
-    set the flag and the flag is what tells a copy read from the store apart
-    from a live delivery, so there the answer is yes.  A shared public broker
-    has been observed to deliver the copy of a retained message it does hold
-    with the flag cleared, which is a difference of the service and not of the
-    client -- the caller that asks for a tolerant read says so.
+    set the flag, and the flag is what tells a copy read from the store apart
+    from a live delivery, so there the answer is yes.  A shared public broker has
+    been observed to answer the re-subscription with the copy it does hold,
+    payload and QoS intact but with that flag cleared, which is a difference of
+    the service and not of the client: the caller that asks for a tolerant read
+    says so, and the cases of the local broker are what prove the flag itself.
+
+    A shared service is shared in time as well as in topics.  The reader is a
+    subscriber of the filter it reads, so the copy of the publish that emptied a
+    topic can still be on its way when the filter goes back up, and one copy of a
+    state that was put in place a heartbeat ago answers exactly as the copy of a
+    store does.  A tolerant read therefore reopens the filter *live_reads* times
+    in a row and takes the last answer: a store that holds the state answers with
+    it however often the filter goes back up, a store that holds none answers with
+    silence, and a copy of the moment is answered once.
     """
+    # The failure text of a round names the deliveries of that round, so the
+    # first ask of it remembers where the round began.
+    since = 0
+    tolerant = not require_retain_flag
+    reads = 1 + (live_reads if tolerant else 0)
     for attempt in range(attempts):
-        if payload is not None:
-            # Re-publish the wanted state on every read, not only on a retry:
-            # the retained message of a topic is whatever the last publish of
-            # it left behind, so a hub that overwrote the copy between two reads
-            # (the offline will and the online birth of a reconnect do exactly
-            # that) cannot make this assertion depend on a single publish.
-            _publish_retained(reader, topic, payload)
-        stored, retained = _retained_of(reader, topic)
+        # The publish of the wanted state belongs to the first ask of a round,
+        # and the asks behind it reopen the filter alone: a store that holds the
+        # state answers all of them alike, while the copy of a publish is
+        # delivered once, to whichever of them meets it on the wire.
+        since, stored, retained = _read_once(
+            reader, topic, payload, timeout, by_flag=not tolerant
+        )
+        for _ in range(reads - 1):
+            _, stored, retained = _read_once(
+                reader,
+                topic,
+                payload,
+                timeout,
+                republish=False,
+                by_flag=not tolerant,
+            )
         if payload is None:
+            # An emptied topic is answered with silence, which carries no flag at
+            # all.  Silence is what the asks behind the first of them prove: the
+            # copy of an emptying that was still on its way answers the first of
+            # them alone, and a store that holds nothing answers none of them.
             if stored is None:
                 return reader["seen"][topic]
-        elif stored == payload and (retained or not require_retain_flag):
+        elif stored == payload and (retained or tolerant):
             return reader["seen"][topic]
-        # A copy that reaches the reader without the RETAIN flag was not read
-        # from the store of the broker but delivered as a live message, which a
-        # publish of the state the caller asked for can only follow behind.
-        time.sleep(0.3 * (attempt + 1))
-    seen = reader["seen"].setdefault(topic, Collector())
-    reason = (
-        "" if require_retain_flag else " (the copy arrived without the RETAIN flag)"
-    )
+        if attempt + 1 < attempts:
+            # The publish of the wanted state that follows a retry takes effect
+            # only behind the copy the broker has just handed out, so the read
+            # lets the traffic it made pass before asking again: without that
+            # pause a re-publish would be answered with the copy it replaces,
+            # which is the state the caller asked for one step too early.
+            time.sleep(0.3 * (attempt + 1))
+    reason = ""
+    if tolerant:
+        reason = " (the copy arrived without the RETAIN flag)"
+        if live_reads:
+            reason += ", and the state did not repeat as the store of a broker does"
     raise AssertionError(
         f"the broker does not hold {payload!r} as a retained message "
-        f"for {topic}{reason}: {seen.messages!r}"
+        f"for {topic}{reason}: {_seen_since(reader, topic, since)!r}"
     )
 
 
-def _publish_retained(reader: dict[str, Any], topic: str, payload: Any) -> None:
+def _read_once(
+    reader: dict[str, Any],
+    topic: str,
+    payload: bytes | None,
+    timeout: float,
+    *,
+    republish: bool = True,
+    by_flag: bool = True,
+) -> tuple[int, bytes | None, bool]:
+    """Ask the broker for the state of *topic* once and report what it answered.
+
+    The state is put in place before the ask when one is wanted and *republish*
+    allows it: the retained message of a topic is whatever the last publish of it
+    left behind, so a hub that overwrote the copy between two reads (the offline
+    will and the online birth of a reconnect do exactly that) cannot make the
+    assertion depend on a single publish.  An ask that leaves the state where it
+    is taken right behind such an ask, and asks the broker what it holds now.
+
+    The number of deliveries the reader held before the ask comes back with the
+    answer, which is what lets the report of a failure name the copies the broker
+    really sent.  *by_flag* says how the answer of the broker is recognised (see
+    :func:`_retained_of`).
+    """
+    seen: Collector = reader["seen"].setdefault(topic, Collector())
+    before = len(seen.messages)
+    if payload is not None and republish:
+        _publish_retained(reader, topic, payload, timeout=timeout)
+    return before, *_retained_of(reader, topic, timeout=timeout, by_flag=by_flag)
+
+
+def _seen_since(reader: dict[str, Any], topic: str, since: int) -> list[Any]:
+    """Return the deliveries of *topic* the reader has taken since *since*.
+
+    The failure text of a read names them, so that the state the broker really
+    answers with can be read off the report of a failing case.
+    """
+    collector = reader["seen"].get(topic)
+    return list(collector.messages[since:]) if collector else []
+
+
+def _publish_retained(
+    reader: dict[str, Any], topic: str, payload: Any, *, timeout: float = 10.0
+) -> None:
     """Publish *payload* as the retained message of *topic*.
 
     The publish is made by the subject hub and the read that follows it by the
@@ -693,27 +805,47 @@ def _publish_retained(reader: dict[str, Any], topic: str, payload: Any) -> None:
     subscription with the state the publish left behind, and a test that reads
     before that publish reached the broker reads a state it did not ask for.  The
     reader is subscribed to the topic of the read and sees the message as it is
-    delivered, which is what says the broker has taken it.
+    delivered, which is what says the broker has taken it.  *timeout* is how long
+    the wait for that delivery may run, which a shared service needs wider than a
+    broker on the local network.
     """
     subject: MultiMqttHub = reader["subject"]
     collector = _reader_collector(reader, topic)
     _publish(subject, topic, payload, qos=1, retain=True)
-    assert collector.wait_for_topic(topic, 1, timeout=10.0), (
+    assert collector.wait_for_topic(topic, 1, timeout=timeout), (
         f"the publish on {topic} never reached the reader hub"
     )
 
 
 def _clear_retained(
-    reader: dict[str, Any], topic: str, *, require_retain_flag: bool = True
+    reader: dict[str, Any],
+    topic: str,
+    *,
+    timeout: float = 10.0,
+    require_retain_flag: bool = True,
+    live_reads: int = 0,
 ) -> None:
     """Empty the retained message of *topic* and require that it is gone.
 
     A broker that has taken an empty retained message stores none at all, so the
     next subscriber of the filter receives nothing for it.  An absence cannot
-    carry the RETAIN flag either way, so *require_retain_flag* only travels to
-    the read of a stored copy (see :func:`_read_retained`)."""
-    _publish_retained(reader, topic, b"")
-    _read_retained(reader, topic, None, require_retain_flag=require_retain_flag)
+    carry the RETAIN flag either way, so *require_retain_flag* only travels to the
+    read of a stored copy, and *timeout* and *live_reads* only widen that read for
+    a service that is not on the local network (see :func:`_read_retained`)."""
+    _publish_retained(reader, topic, b"", timeout=timeout)
+    # The emptying of a store is a publish like any other, and a shared service
+    # is still handing its copies out when the filter goes back up for the read,
+    # so a tolerant clear reads the absence twice over: the first read takes the
+    # copy of the emptying if it arrives at all, the second can only be answered
+    # by the state the broker holds.
+    _read_retained(
+        reader,
+        topic,
+        None,
+        timeout=timeout,
+        require_retain_flag=require_retain_flag,
+        live_reads=live_reads,
+    )
 
 
 def _close_retained_reader(reader: dict[str, Any]) -> None:

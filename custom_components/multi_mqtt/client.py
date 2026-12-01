@@ -2911,7 +2911,12 @@ def mark_retained_copy(client: mqtt.Client | None, data: MessageData) -> Message
     subscriber that matches a wildcard cannot otherwise tell its own echo from the
     copy it waited for.
 
-    One message per filter is taken for a copy, which is what the broker sends.
+    One message per filter is taken for a copy, which is what a broker that
+    stores the message sends.  A shared public broker may hand the copy out
+    with the RETAIN flag of its PUBLISH header cleared; the flag of a delivery
+    that answers a subscription is the fact recorded here, and a consumer that
+    asks for the tolerant read of a retained message relies on it rather than
+    on what the service reported (see the public-broker module of the suite).
     """
     if client is None:
         return data
