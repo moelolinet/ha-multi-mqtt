@@ -32,6 +32,7 @@ from .const import (
     CONF_AVAILABILITY_TOPIC,
     CONF_COMPONENT,
     CONF_ENCODING,
+    CONF_ENTITY_HASH,
     CONF_ENTITY_PICTURE,
     CONF_JSON_ATTRS_TEMPLATE,
     CONF_JSON_ATTRS_TOPIC,
@@ -111,7 +112,7 @@ def _template_value(value: Any) -> Any:
 
     try:
         # The same helper ``cv.template`` resolves its instance with.
-        hass = cv._async_get_hass_or_none()  # noqa: SLF001
+        hass = cv._async_get_hass_or_none()
     except MissingIntegrationFrame:
         hass = None
     try:
@@ -600,7 +601,7 @@ def namespaced_unique_id(hub: Any, config: dict[str, Any]) -> str | None:
     hash of the discovery topic when the payload carries no ``unique_id``), so
     two brokers advertising the same device never collide in the registry.
     """
-    unique_id = config.get(CONF_UNIQUE_ID)
+    unique_id = config.get(CONF_UNIQUE_ID) or config.get(CONF_ENTITY_HASH)
     if isinstance(unique_id, str) and unique_id:
         # Home Assistant namespaces the unique id of an entity with the id of
         # the config entry that created it; the payload carries the bare value

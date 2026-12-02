@@ -24,6 +24,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.selector import (
     BooleanSelector,
     BooleanSelectorConfig,
+    SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -31,6 +32,7 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from voluptuous import UNDEFINED, Marker, Optional, default_factory
 
 from .certs import validate_ca_certificate, validate_client_certificate_pair
 from .client import (
@@ -55,6 +57,8 @@ from .const import (
     CONF_CLIENT_KEY,
     CONF_DISCOVERY,
     CONF_DISCOVERY_PREFIX,
+    CONF_ENTITIES,
+    CONF_ENTITY_HASH,
     CONF_ENTITY_NAMESPACE,
     CONF_HOST,
     CONF_KEEPALIVE,
@@ -67,6 +71,7 @@ from .const import (
     CONF_TLS_INSECURE,
     CONF_TLS_VERSION,
     CONF_TRANSPORT,
+    CONF_UNIQUE_ID,
     CONF_USERNAME,
     CONF_WILL,
     CONF_WILL_DISABLE,
@@ -93,6 +98,13 @@ from .const import (
     PROTOCOLS,
     TLS_VERSIONS,
     TRANSPORTS,
+)
+from .ui_schema import (
+    CONF_ADVANCED_FIELDS,
+    block_summary,
+    clean_entity_form,
+    form_schema,
+    ui_platforms,
 )
 
 #: The nested form of one birth/will block: the short keys of the block paired
@@ -123,14 +135,248 @@ HUB_OPTION_KEYS: frozenset[str] = frozenset(
         CONF_RECONNECT_BACKOFF_MAX,
         CONF_BIRTH,
         CONF_WILL,
+        # The entities the UI added are stored with the hub options as well: a
+        # reconfigure may not drop them, and the update listener of the entry has
+        # to see the write (see :meth:`MultiMqttOptionsFlow._async_write`).
+        CONF_ENTITIES,
     }
 )
+
+#: The option keys the settings form may answer.  The marker of the entity
+#: dropdown travels with the submission without naming any of them, so the
+#: write of the form takes exactly these keys and nothing else; the set is
+#: finished at the bottom of this module, where the flat birth/will keys of the
+#: form are known (see :data:`BIRTH_WILL_FORM_KEYS`).
+OPTION_FORM_KEYS: frozenset[str] = frozenset(HUB_OPTION_KEYS) - {CONF_ENTITIES}
 
 STEP_BROKER = "broker"
 STEP_TLS = "tls"
 STEP_ADVANCED = "advanced"
 STEP_REAUTH_CONFIRM = "reauth_confirm"
 STEP_RECONFIGURE = "reconfigure"
+
+#: The steps of the options flow: the hub settings, the menu that leads to the
+#: entities, and the two steps that add or edit one entity.  The settings keep
+#: the ``init`` id, which is the step the options of an entry always open on.
+STEP_HUB_SETTINGS = "init"
+#: The answer of the entity list that adds an entity instead of naming one, and
+#: the actions the list offers for an entity that exists.
+ENTITY_ADD: Final = "add"
+ENTITY_EDIT: Final = "edit"
+ENTITY_REMOVE: Final = "remove"
+
+#: ``add`` also answers the picker of an empty hub, which is why the field of
+#: the settings form and the list of entities carry the same word.
+#:
+#: The answers of the entity field of the settings form.  ``none`` says
+#: "nothing selected" (the field is an action, not a value), ``manage`` leads to
+#: the list of entities, and ``add`` leads to the platform picker.  The field
+#: itself stores under the ``entities`` key of the options, so a submission that
+#: answers nothing leaves the stored entities untouched.
+ENTITY_NONE: Final = "none"
+ENTITY_MANAGE: Final = "manage"
+
+#: The form key of the entity the user picked in the list of entities, and of
+#: the action the user picked for it.  Both name no configuration value, so they
+#: travel with the markers of a submission.
+CONF_ENTITY_CHOICE: Final = "entity_choice"
+CONF_ENTITY_ACTION: Final = "entity_action"
+
+
+#: The accepted answers of the entity dropdowns, stored per instance.
+#:
+#: The marker has to carry its own ``__hash__`` as a plain method: voluptuous
+#: 0.14 lets a marker declare an attribute called ``__hash__`` and assigns the
+#: memoised hash per instance, while voluptuous 0.15 keeps the marker's hash as
+#: a slot descriptor that a re-assignment cannot overwrite.  A class that stores
+#: the accepted answers in a dict slot (so it stays unhashable by inheritance)
+#: and hands out its hash from a method is accepted, and hashable, under both.
+class EntityDropdownMarker(Optional):
+    """One dropdown of the entity area, whose rows name an action.
+
+    The rows of these dropdowns name an entity of the hub or an action on it
+    (the add and the manage of the settings form, the edit and the remove of the
+    list), so the field names no configuration value and a plain selector would
+    refuse the rows that name an action.  The marker is an
+    :class:`voluptuous.Optional` over the key of the field -- the shape every
+    form of this integration and of the official MQTT integration uses -- and
+    overrides only the question the key answers for its own answer.
+
+    voluptuous compiles the keys of a mapping, and it stores a key in a set, so
+    an unhashable marker is no key of a schema at all -- the field would lose its
+    name and a submission that answers the dropdown would land in the sheet
+    without one.  The selectors of Home Assistant are unhashable (their class
+    sets ``__hash__`` to None), so the selector of the field is wrapped into a
+    validator instead of hanging off the marker.  The hash of the marker names the
+    field alone, which keeps the key usable whichever voluptuous the installation
+    carries: 0.14 lets a marker re-assign its own hash per instance, while 0.15
+    keeps the hash a read-only slot that a re-assignment refuses outright.
+    """
+
+    __slots__ = ("_complaint", "_extra", "_rows")
+
+    def __init__(
+        self,
+        key: str,
+        selector: SelectSelector,
+        answers: Collection[str],
+        default: Any,
+        extra: Collection[str] = (),
+        complaint: str = "the entity dropdown does not offer ",
+    ) -> None:
+        """Mark the key of the field, its answer, and its untouched answer."""
+        super().__init__(key, msg=None, description={"selector": selector})
+        self._rows = answers
+        self._extra = extra
+        self._complaint = complaint
+        self.default = default_factory(default)
+
+    def __call__(self, value: Any) -> Any:
+        """Return the answer *value* when the dropdown admits it.
+
+        voluptuous asks this of exactly the one key the marker names, the way it
+        asks ``vol.Required`` whether a submission carries its key.  The rows of
+        these dropdowns name an action rather than a stored value, so the field
+        admits every row of its dropdown; the key of the field is admitted as
+        well, which is what the sheet of a step that shows two dropdowns carries
+        for the one the user left alone.
+        """
+        if value not in self._rows and value not in self._extra:
+            raise vol.Invalid(self._complaint + repr(str(value)))
+        return value
+
+    def __hash__(self) -> int:
+        """Name the marker by the key of its field, as the base class does."""
+        return hash(str(self))
+
+    def __eq__(self, other: object) -> bool:
+        """Compare the marker with another marker of the same field."""
+        return isinstance(other, EntityDropdownMarker) and str(other) == str(self)
+
+
+def _entity_marker(
+    key: str,
+    selector: SelectSelector,
+    answers: Collection[str],
+    default: str,
+    extra: Collection[str] = (),
+    complaint: str = "the entity dropdown does not offer ",
+) -> Marker:
+    """Return the form marker of one dropdown whose rows name an action.
+
+    The rows of these dropdowns name the entities a hub stores or an action on
+    them (the add and the manage of the settings form, the edit and the remove of
+    the list), so the field names no configuration value of the hub and a selector
+    alone would refuse the action rows.  ``default`` is the row a form answers when
+    the user submits it untouched; a dropdown whose default is not a row of its own
+    -- which is how the list of entities spells its neutral row -- stays absent from
+    an untouched sheet instead of answering a row it does not offer.
+
+    The field is a :class:`voluptuous.Marker` over its own key, which is how the
+    forms of the official MQTT integration hang a selector off a key; see
+    :class:`EntityDropdownMarker` for the shape of that marker.
+    """
+    rows = list(answers)
+    # The answer of a field the user did not touch.  A dropdown with a row that
+    # changes nothing (the settings form) is pre-filled with it, so a submission the
+    # user never read still names the field and reads as that row; a dropdown without
+    # such a row -- the list of entities, whose neutral answer is the identity of one
+    # of its own rows -- is left undefined, so an untouched sheet does not answer it.
+    untouched_row = default if default in rows else UNDEFINED
+    # The answer of the field: every row of the dropdown, plus the key of the field,
+    # which is what a sheet that carries other keys holds for a dropdown the user
+    # left alone while another field of the step answered them.
+    return EntityDropdownMarker(
+        key, selector, [*list(rows), key], untouched_row, extra, complaint
+    )
+
+
+# 中文：动作行不带 label，界面按 options/selector 中的目录显示它们，
+# 于是中文用户看到的就是中文；带 label 的行（某个实体的摘要）由集成自己写出。
+def entity_choice_field(labels: list[SelectOptionDict]) -> Marker:
+    """Return the entity dropdown of the settings form.
+
+    *labels* names the rows the field shows: the entities of the hub and the
+    answers that add to the list or manage it (see
+    :meth:`MultiMqttOptionsFlow._entity_labels`).  The answers travel under
+    ``entity_choice``, which names no option, so the field writes nothing itself.
+    """
+    selector = SelectSelector(
+        SelectSelectorConfig(
+            # A row that names an action answers itself: its label is the key the
+            # catalogue of the selector looks the row up after, which is what
+            # carries those rows into the language of the user.  The rows that
+            # name an entity of the hub keep the summary the integration wrote.
+            options=list(labels),
+            mode=SelectSelectorMode.DROPDOWN,
+            translation_key="entities",
+        )
+    )
+    answers = {ENTITY_NONE, ENTITY_ADD, ENTITY_MANAGE} | {
+        str(row["value"]) for row in labels
+    }
+    # A sheet that carries the settings beside this dropdown marks the fields it
+    # has no row for with the key of the field itself (the shape the form helper
+    # sends for an unchecked switch), so the key of every other field of that
+    # sheet is admitted as well rather than refused.
+    settings_keys = {
+        CONF_BIRTH_DISABLE,
+        CONF_BIRTH_PAYLOAD,
+        CONF_BIRTH_QOS,
+        CONF_BIRTH_RETAIN,
+        CONF_BIRTH_TOPIC,
+        CONF_DISCOVERY,
+        CONF_DISCOVERY_PREFIX,
+        CONF_TLS_INSECURE,
+        CONF_WILL_DISABLE,
+        CONF_WILL_PAYLOAD,
+        CONF_WILL_QOS,
+        CONF_WILL_RETAIN,
+        CONF_WILL_TOPIC,
+    }
+    return _entity_marker(
+        CONF_ENTITY_CHOICE,
+        selector,
+        answers,
+        default=ENTITY_NONE,
+        extra=settings_keys,
+    )
+
+
+def entity_row_field(
+    key: str,
+    options: list[SelectOptionDict],
+    default: str,
+    mode: SelectSelectorMode = SelectSelectorMode.DROPDOWN,
+) -> Marker:
+    """Return one dropdown of the list of entities.
+
+    The *options* name the entities of the hub and the answers of the row; the
+    *default* is the answer of a form the user submitted untouched.
+    """
+    selector = SelectSelector(
+        SelectSelectorConfig(
+            # The same rule as the dropdown of the settings form: the rows of the
+            # list name an entity and travel with their summary, while an action
+            # row answers itself and is spelled out by the catalogue.
+            options=list(options),
+            mode=mode,
+            translation_key="entities",
+        )
+    )
+    answers = {default} | {str(row["value"]) for row in options}
+    return _entity_marker(key, selector, answers, default=default)
+
+
+STEP_ENTITY_LIST = "entity_list"
+STEP_ENTITY_TYPE = "entity_type"
+STEP_ENTITY = "entity"
+
+#: The platform of the entity being edited.  The value is a marker rather than a
+#: configuration key: the form of a step shows only the fields of that step, and
+#: the platform decides which form that is.
+CONF_ENTITY_PLATFORM: Final = "entity_platform"
+
 
 #: The form key of the expander that reveals the optional fields of the first
 #: step, the way the broker form of the official integration grows.  It names no
@@ -1234,7 +1480,9 @@ class MultiMqttConfigFlow(ConfigFlow, domain=DOMAIN):  # pyright: ignore[reportG
 
 
 # The tables the wizard reads, filled in here because they name the sheets,
-# which are attributes of the class itself.
+# which are attributes of the class itself.  The assignment reaches into the class
+# on purpose: the sheets cannot be built at the head of the module, because their
+# rows name the keys and the selectors this module only finishes further down.
 MultiMqttConfigFlow._WIZARD_STEPS = (  # noqa: SLF001
     STEP_BROKER,
     STEP_TLS,
@@ -1247,37 +1495,437 @@ MultiMqttConfigFlow._WIZARD_SHEETS = {  # noqa: SLF001
 }
 
 
+# 中文：一个中枢（= 一台 MQTT 服务器）的设置与它承载的实体。
+# 入口只有一张表单：先改 Broker 的设置，页面底部的那个下拉框负责实体——
+# “添加实体…”进平台选择，“管理实体…”进列表。这样添加集成的向导只问
+# 服务器信息，实体的事情全部留到中枢里再做，与官方 MQTT 集成的分工一致。
 class MultiMqttOptionsFlow(OptionsFlow):
-    """Handle the options of one hub (everything but the address itself)."""
+    """Handle the options of one hub: its settings and the entities it carries.
+
+    The flow opens on the settings of the broker alone, the way the options of
+    the official MQTT integration open on their own form: the entities the user
+    adds live at the bottom of that form, in one dropdown that lists them and
+    offers the answers that add or manage the list.  The entities are stored in the
+    options of the hub under the ``entities`` key, in the same shape the YAML
+    configuration uses, so a hub driven entirely by the UI and a hub driven
+    entirely by YAML are the same thing to the integration.
+    """
 
     def __init__(self, config_entry: ConfigEntry[Any]) -> None:
         """Remember the hub whose options are being edited."""
         self._hub_entry = config_entry
 
+    @property
+    def _current(self) -> dict[str, Any]:
+        """Return the live config of the hub, options over data."""
+        return {**self._hub_entry.data, **self._hub_entry.options}
+
+    # 中文：设置页底部那个与实体有关的下拉框（动作项的名字由翻译目录给出）。
+    def _entity_field(self) -> Marker:
+        """Return the entity dropdown of the settings form.
+
+        The answers of the field name an action rather than a value (see
+        :meth:`MultiMqttOptionsFlow._entity_labels`), and the field stores under
+        its own key rather than under an option, so the answer ``none`` -- the
+        default of the field -- leaves the stored entities exactly as they are.
+        """
+        return entity_choice_field(self._entity_labels())
+
+    def _entity_labels(self) -> list[SelectOptionDict]:
+        """Return the rows the entity field offers for the hub as it stands.
+
+        The field always opens with the answer that says "no change", so a
+        submission that touches none of the entities reads as one that changes
+        none.  The rows name an action rather than an entity: the answers that
+        add to the list or manage it, because a hub can carry hundreds of
+        entities and the answers of the field must stay reachable; the list of
+        entities (see :meth:`async_step_entity_list`) is where one of them is
+        picked by name.  A hub without entities has nothing to manage, so its
+        field offers the answer that adds one.  The labels are translated
+        through ``selector``/``entities`` in the strings of the integration, so
+        a Chinese UI sees Chinese rows.
+        """
+        labels: list[SelectOptionDict] = [
+            SelectOptionDict(value=ENTITY_NONE, label=ENTITY_NONE),
+            SelectOptionDict(value=ENTITY_ADD, label=ENTITY_ADD),
+        ]
+        if self._blocks():
+            labels.append(SelectOptionDict(value=ENTITY_MANAGE, label=ENTITY_MANAGE))
+        return labels
+
+    # 中文：中枢设置。TLS、发现、Birth/Will、重连都在这里，实体的增删改由页面
+    # 底部的下拉框引到别的步骤。提交里若只带着下拉框的答案，就不去拨 Broker。
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show one form covering TLS, discovery, birth, will and reconnect."""
+        """Show one form covering TLS, discovery, birth, will and reconnect.
+
+        The entities the UI added travel with the submission: the form does not
+        show them, and an options write that dropped them would silently empty
+        the hub of every entity the user had added.
+        """
         errors: dict[str, str] = {}
-        current: dict[str, Any] = {
-            **self._hub_entry.data,
-            **self._hub_entry.options,
-        }
+        current: dict[str, Any] = self._current
+        if user_input is not None and user_input.get(CONF_ENTITY_CHOICE) not in (
+            None,
+            ENTITY_NONE,
+        ):
+            # The entity field answers an action rather than a value.  Both of
+            # its action answers lead to the entities of the hub; the settings
+            # travel with the submission and are written first, so the entities
+            # the user then sees reflect what was just changed.
+            answer = user_input.get(CONF_ENTITY_CHOICE)
+            if answer == ENTITY_ADD:
+                return await self.async_step_entity_type()
+            return await self.async_step_entity_list()
         if user_input is not None:
-            candidate = apply_options(current, user_input)
-            errors = certificate_errors(candidate)
-            if not errors:
+            # The submission answered the settings, either alone or beside the
+            # answer that says "no entity".  The settings are tested and written as
+            # a whole; the entity dropdown travels with the sheet without naming an
+            # option, so it drops out of the candidate (see :meth:`_candidate`).
+            # A submission that answers no setting at all only carries the answer
+            # of the entity field, which is not a reason to dial the broker.
+            candidate = self._candidate(user_input)
+            # A malformed certificate is a defect of the answer itself, so the
+            # material the submission names is judged however little else the
+            # sheet carries; a stored certificate the submission does not name
+            # stays out of the judgement (see :func:`certificate_errors`).
+            errors = certificate_errors(candidate, submitted=user_input)
+            # Dialling the broker is reserved for a sheet that really answered
+            # an option of the hub.  A sheet that names no option carries the
+            # answer of the entity field alone, which says nothing about the
+            # connection; the birth and the will are options the form shows as
+            # flat rows, so they count through those rows rather than through
+            # the blocks the rows fold into.
+            sheet_keys = (
+                frozenset(OPTION_FORM_KEYS) - {CONF_BIRTH, CONF_WILL}
+            ) | BIRTH_WILL_FORM_KEYS
+            if not errors and any(key in user_input for key in sheet_keys):
                 errors = await test_errors(candidate)
             if not errors:
-                return self.async_create_entry(
-                    title="", data=options_from_config(candidate)
-                )
+                saved = await self._async_save(user_input)
+                return self._settings_result(saved)
+            return self._show_hub_settings(user_input, errors)
+        return self._show_hub_settings(current, errors)
+
+    # 中文：重新渲染设置表单，用提交的内容预填，用户输入不会因为一次报错而丢失。
+    def _show_hub_settings(
+        self, current: Mapping[str, Any], errors: Mapping[str, str]
+    ) -> ConfigFlowResult:
+        """Return the settings form, prefilled with *current* and *errors*.
+
+        The form is re-rendered from the submission that failed its test, so the
+        answers the user typed survive the complaint; a fresh form is prefilled
+        from the hub as it stands.
+        """
+        entity_field = self._entity_field()
         return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema(options_schema(current)),
-            errors=errors,
+            step_id=STEP_HUB_SETTINGS,
+            data_schema=vol.Schema(
+                {**options_schema(current), entity_field: entity_field}
+            ),
+            errors=dict(errors),
             last_step=True,
         )
+
+    def _candidate(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
+        """Return the configuration the submission of the settings form describes.
+
+        The entity dropdown travels with every submission of the form without
+        naming an option, so its marker drops out first; the birth and will
+        answers arrive flat and are folded back into their blocks.  The rest of
+        the answer sheet is the set of options the form shows, so what is empty
+        empties its option and what is absent keeps the stored value the form
+        re-suggested.
+        """
+        answers = {
+            key: value for key, value in user_input.items() if key in OPTION_FORM_KEYS
+        }
+        return apply_options(self._current, answers)
+
+    async def _async_save(self, user_input: Mapping[str, Any]) -> dict[str, Any]:
+        """Write the settings the form answered, rebuild the hub, return them.
+
+        The entity dropdown travels with every submission without naming an
+        option, so the write takes the candidate the submission describes and
+        nothing else.  The entities of the hub are carried over as they are: the
+        settings form does not show them, and a form that dropped them would
+        silently empty the hub of every entity the user had added.
+        """
+        answers = {
+            key: value for key, value in user_input.items() if key in OPTION_FORM_KEYS
+        }
+        if not answers:
+            # The submission answered the entity field and nothing else, so the
+            # settings keep their stored shape and only the entities travel.
+            options = options_from_config(self._current)
+        else:
+            options = options_from_config(apply_options(self._current, answers))
+        entities = {
+            platform: [dict(block) for block in blocks.values()]
+            for platform, blocks in self._blocks().items()
+            if blocks
+        }
+        if entities:
+            options[CONF_ENTITIES] = entities
+        await self._async_write(options)
+        return options
+
+    def _settings_result(self, options: Mapping[str, Any]) -> ConfigFlowResult:
+        """Return what the wizard answers when it leaves the settings form.
+
+        The form of the hub covers an entry that exists, so the wizard closes
+        with the options it has just written; Home Assistant stores them as the
+        options of the entry and lets the update listener of the integration
+        restart the hub, which is what the settings of a broker call for.
+        """
+        return self.async_create_entry(title="", data=dict(options))
+
+    # 中文：列出中枢已有的实体，并在这个列表里编辑或删除一个。
+    async def async_step_entity_list(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """List the entities of the hub and let the user add, edit or remove one.
+
+        Every stored block is offered by a dropdown whose answers carry the
+        identity of the entity; the add answer of the same form leads to the
+        platform picker.  A hub without entities shows that answer alone.
+        """
+        if user_input is not None:
+            chosen = str(user_input.get(CONF_ENTITY_CHOICE, ""))
+            if chosen == ENTITY_ADD:
+                return await self.async_step_entity_type()
+            if chosen == ENTITY_MANAGE or self._locate(chosen)[0] is None:
+                # The neutral row of the list and a row that names no entity of the
+                # hub both say "no entity", which is the settings the list opens from.
+                return await self.async_step_init()
+            platform, entity_id = self._locate(chosen)
+            if platform is None or entity_id is None:
+                return self._show_entity_list()
+            if user_input.get(CONF_ENTITY_ACTION) == ENTITY_REMOVE:
+                return await self._async_remove(platform, entity_id)
+            self._edit_platform = platform
+            self._edit_id: str | None = entity_id
+            # An edit opens with the stored block as the starting point of its
+            # form (see :meth:`async_step_entity`); the answers of this sheet
+            # must not leak into that form.
+            return await self.async_step_entity(None)
+        return self._show_entity_list()
+
+    def _show_entity_list(self) -> ConfigFlowResult:
+        """Return the form that lists the entities of the hub."""
+        options = [
+            SelectOptionDict(
+                value=entity_id,
+                label=platform + ": " + block_summary(platform, block),
+            )
+            for platform, blocks in sorted(self._blocks().items())
+            for entity_id, block in sorted(blocks.items())
+        ]
+        options.append(SelectOptionDict(value=ENTITY_ADD, label=ENTITY_ADD))
+        options.append(SelectOptionDict(value=ENTITY_MANAGE, label=ENTITY_MANAGE))
+        field = entity_row_field(
+            CONF_ENTITY_CHOICE, options, ENTITY_ADD, SelectSelectorMode.LIST
+        )
+        schema: dict[Any, Any] = {field: field}
+        if len(options) > 2:
+            actions = [
+                SelectOptionDict(value=ENTITY_EDIT, label=ENTITY_EDIT),
+                SelectOptionDict(value=ENTITY_REMOVE, label=ENTITY_REMOVE),
+            ]
+            action_field = entity_row_field(CONF_ENTITY_ACTION, actions, ENTITY_EDIT)
+            schema[action_field] = action_field
+        return self.async_show_form(
+            step_id=STEP_ENTITY_LIST, data_schema=vol.Schema(schema)
+        )
+
+    # 中文：选择新实体的平台。下拉框里的名字来自 options/selector/platforms，
+    # 所以中文界面看到的是“传感器”“开关”这样的词，而不是平台的英文键名。
+    async def async_step_entity_type(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick the platform of the entity to add.
+
+        The picker is a dropdown of the platforms the integration can drive,
+        translated through ``selector``/``platforms`` in the strings of the
+        integration; a platform added later needs its own row in that catalogue
+        (the catalogue guard of the tests suite fails otherwise).  The dropdown
+        admits its own rows and nothing else, so an answer that names no platform
+        never reaches the handler; a payload that carries no platform at all is
+        the one sheet the handler reads for itself.
+        """
+        platforms = ui_platforms()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            platform = str(user_input.get(CONF_ENTITY_PLATFORM, ""))
+            if platform in platforms:
+                self._new_platform = platform
+                self._edit_platform = platform
+                self._edit_id = None
+                return await self.async_step_entity(None)
+            errors = {CONF_ENTITY_PLATFORM: "unknown_platform"}
+        return self.async_show_form(
+            step_id=STEP_ENTITY_TYPE,
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_ENTITY_PLATFORM,
+                        description={
+                            "selector": SelectSelector(
+                                SelectSelectorConfig(
+                                    # A plain row answers itself: its label is
+                                    # the key the catalogue of the selector
+                                    # spells out in the language of the user.
+                                    options=list(platforms),
+                                    mode=SelectSelectorMode.DROPDOWN,
+                                    translation_key="platforms",
+                                )
+                            )
+                        },
+                    ): vol.All(cv.string, vol.In(platforms))
+                }
+            ),
+            errors=errors,
+        )
+
+    # 中文：一个实体的表单（仿官方 MQTT 的“配置 MQTT 设备详细信息”）：先填设备
+    # 身份，再填接线（主题、QoS、消息过期间隔），其余字段藏在进阶开关后面。
+    async def async_step_entity(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show the form of one entity, prefilled when the entity already exists.
+
+        The form is generated from the schema the platform registered (see
+        :mod:`.ui_schema`), so the UI offers exactly the keys the platform
+        validates; the submission is validated by the same schema again, so a
+        wrong answer re-renders the form with the complaint of the platform
+        instead of storing a block that could never become an entity.
+        """
+        platform = getattr(self, "_edit_platform", None)
+        if platform is None:
+            return await self.async_step_entity_type()
+        editing = getattr(self, "_edit_id", None)
+        current: Mapping[str, Any] | None = None
+        if editing is not None:
+            current = self._blocks().get(platform, {}).get(editing)
+            if current is None:
+                editing = None
+        if user_input is not None and current is not None:
+            # The sheet of a re-rendered form carries what the user answered plus
+            # what the form showed as the suggestions; the answers win, and the
+            # fields the sheet dropped keep the value the entity has (see
+            # :meth:`.ui_schema.clean_entity_form`).
+            user_input = {**current, **user_input}
+        if user_input is not None:
+            advanced = bool(user_input.get(CONF_ADVANCED_FIELDS))
+            block, errors = clean_entity_form(platform, current, user_input)
+            if not errors:
+                entity_id = editing or uuid4().hex[:16]
+                block[CONF_ENTITY_HASH] = entity_id
+                block[CONF_UNIQUE_ID] = entity_id
+                await self._async_store_block(platform, entity_id, block)
+                return self._show_entity_list()
+            return self._show_entity_form(platform, user_input, errors, advanced)
+        return self._show_entity_form(platform, current, {}, False)
+
+    def _show_entity_form(
+        self,
+        platform: str,
+        values: Mapping[str, Any] | None,
+        errors: Mapping[str, str],
+        advanced: bool,
+    ) -> ConfigFlowResult:
+        """Re-render the form of one entity with *values* as the suggestions.
+
+        The suggestions of an existing entity travel with the sheet even when
+        the form does not show the field: an entity edited from its first screen
+        keeps the tuning it got behind the expander, and the answers of the
+        sheet are merged into the stored block rather than replace it (see
+        :meth:`.ui_schema.clean_entity_form`).
+        """
+        return self.async_show_form(
+            step_id=STEP_ENTITY,
+            data_schema=form_schema(platform, values, advanced=advanced),
+            errors=dict(errors),
+            last_step=True,
+        )
+
+    # ------------------------------------------------------------------
+    # the stored entities of the hub
+    # ------------------------------------------------------------------
+    def _blocks(self) -> dict[str, dict[str, dict[str, Any]]]:
+        """Return the stored blocks of the hub, keyed by platform then identity."""
+        stored = self._hub_entry.options.get(CONF_ENTITIES) or {}
+        blocks: dict[str, dict[str, dict[str, Any]]] = {}
+        if not isinstance(stored, Mapping):
+            return blocks
+        for platform, items in stored.items():
+            if not isinstance(items, list):
+                continue
+            per: dict[str, dict[str, Any]] = {}
+            for block in items:
+                if not isinstance(block, Mapping):
+                    continue
+                entity_id = block.get(CONF_ENTITY_HASH)
+                if isinstance(entity_id, str) and entity_id:
+                    per[entity_id] = dict(block)
+            if per:
+                blocks[str(platform)] = per
+        return blocks
+
+    def _locate(self, entity_id: str) -> tuple[str | None, str | None]:
+        """Return the platform and the identity of one entity of the hub."""
+        for platform, blocks in self._blocks().items():
+            if entity_id in blocks:
+                return platform, entity_id
+        return None, None
+
+    async def _async_remove(self, platform: str, entity_id: str) -> ConfigFlowResult:
+        """Drop one entity from the hub and rebuild the hub without it."""
+        blocks = {plat: dict(items) for plat, items in self._blocks().items()}
+        blocks.get(platform, {}).pop(entity_id, None)
+        await self._async_write_blocks(blocks)
+        return self._show_entity_list()
+
+    async def _async_store_block(
+        self, platform: str, entity_id: str, block: Mapping[str, Any]
+    ) -> None:
+        """Add or replace one entity of the hub and rebuild the hub with it."""
+        blocks = {plat: dict(items) for plat, items in self._blocks().items()}
+        blocks.setdefault(platform, {})[entity_id] = dict(block)
+        await self._async_write_blocks(blocks)
+
+    async def _async_write_blocks(
+        self, blocks: Mapping[str, Mapping[str, Mapping[str, Any]]]
+    ) -> None:
+        """Write every block of the hub to its options and rebuild the hub."""
+        entities = {
+            platform: [dict(block) for block in items.values()]
+            for platform, items in blocks.items()
+            if items
+        }
+        options = dict(self._hub_entry.options)
+        if entities:
+            options[CONF_ENTITIES] = entities
+        else:
+            options.pop(CONF_ENTITIES, None)
+        await self._async_write(options)
+
+    async def _async_write(self, options: Mapping[str, Any]) -> None:
+        """Store the options of the hub and let the hub apply them.
+
+        The options of an entry are a frozen mapping, so the whole of them is
+        rewritten.  The hub reloads itself afterwards: unlike the settings of the
+        broker, the entities of a hub cannot be applied to a live client, because
+        creating or dropping an entity means (re)setting up the platform of the
+        hub, which is exactly what a reload does.  The reload reaches
+        :func:`.yaml._ui_blocks`, which reads the blocks back out of the options
+        and hands them to the platform modules.
+        """
+        self.hass.config_entries.async_update_entry(
+            self._hub_entry, options=dict(options)
+        )
+        self.hass.config_entries.async_schedule_reload(self._hub_entry.entry_id)
 
 
 async def test_errors(candidate: Mapping[str, Any]) -> dict[str, str]:
@@ -1304,6 +1952,24 @@ FLAT_BIRTH_WILL_KEYS: tuple[tuple[str, str], ...] = (
     (CONF_WILL_QOS, "qos"),
     (CONF_WILL_RETAIN, "retain"),
 )
+
+
+#: The flat birth/will keys the settings form shows.  The form offers the birth
+#: and will of the hub as its own rows and folds them into the nested blocks
+#: (see :func:`apply_flat_birth_will`), so the answer sheet of the form carries
+#: these keys rather than ``birth`` / ``will`` themselves.
+BIRTH_WILL_FORM_KEYS: Final[frozenset[str]] = frozenset(
+    flat for flat, _short in FLAT_BIRTH_WILL_KEYS
+)
+
+
+#: The options the settings form may answer, finished here because the flat rows
+#: of the birth and will are named below.  The blocks the form shows as flat rows
+#: travel under their flat keys rather than as ``birth`` / ``will``, so the write
+#: of the form takes the options of the hub and the rows of the two blocks.
+OPTION_FORM_KEYS: frozenset[str] = (
+    frozenset(OPTION_FORM_KEYS) - {CONF_BIRTH, CONF_WILL}
+) | BIRTH_WILL_FORM_KEYS
 
 
 def _flat_keys(prefix: str) -> tuple[tuple[str, str], ...]:
@@ -1347,6 +2013,8 @@ def apply_flat_birth_will(
     return merged
 
 
+# 中文：中枢设置表单的字段表。这里只放 Broker 的连接与公告信息，实体不在其中，
+# 所以向导的第一步（_BROKER_SHEET）才能只问服务器相关的几项。
 def options_schema(current: Mapping[str, Any]) -> dict[Any, Any]:
     """Return the schema entries of the options form for *current*."""
     birth = dict(current.get(CONF_BIRTH) or {})
@@ -1410,35 +2078,51 @@ def options_schema(current: Mapping[str, Any]) -> dict[Any, Any]:
             },
         ): SelectSelector(selector_options(TLS_VERSIONS)),
         vol.Optional(
-            CONF_BIRTH_DISABLE, default=bool(birth.get(CONF_BIRTH_DISABLE, False))
+            CONF_BIRTH_DISABLE,
+            description={"default": bool(birth.get("disable", False))},
         ): bool_field(),
         vol.Optional(
             CONF_BIRTH_TOPIC,
-            description={
-                "suggested_value": birth.get(CONF_BIRTH_TOPIC, DEFAULT_BIRTH_TOPIC)
-            },
+            description={"suggested_value": birth.get("topic", DEFAULT_BIRTH_TOPIC)},
         ): text_field(),
         vol.Optional(
             CONF_BIRTH_PAYLOAD,
             description={
-                "suggested_value": birth.get(CONF_BIRTH_PAYLOAD, DEFAULT_BIRTH_PAYLOAD)
+                "suggested_value": birth.get("payload", DEFAULT_BIRTH_PAYLOAD)
             },
         ): text_field(),
         vol.Optional(
-            CONF_WILL_DISABLE, default=bool(will.get(CONF_WILL_DISABLE, False))
+            CONF_BIRTH_QOS,
+            description={"suggested_value": birth.get("qos", 0)},
+        ): cv.positive_int,
+        vol.Optional(
+            CONF_BIRTH_RETAIN,
+            description={"default": bool(birth.get("retain", True))},
+        ): bool_field(),
+        vol.Optional(
+            CONF_BIRTH_DISCONNECT,
+            description={"suggested_value": birth.get("disconnect", "")},
+        ): text_field(),
+        vol.Optional(
+            CONF_WILL_DISABLE,
+            description={"default": bool(will.get("disable", False))},
         ): bool_field(),
         vol.Optional(
             CONF_WILL_TOPIC,
-            description={
-                "suggested_value": will.get(CONF_WILL_TOPIC, DEFAULT_WILL_TOPIC)
-            },
+            description={"suggested_value": will.get("topic", DEFAULT_WILL_TOPIC)},
         ): text_field(),
         vol.Optional(
             CONF_WILL_PAYLOAD,
-            description={
-                "suggested_value": will.get(CONF_WILL_PAYLOAD, DEFAULT_WILL_PAYLOAD)
-            },
+            description={"suggested_value": will.get("payload", DEFAULT_WILL_PAYLOAD)},
         ): text_field(),
+        vol.Optional(
+            CONF_WILL_QOS,
+            description={"suggested_value": will.get("qos", 0)},
+        ): cv.positive_int,
+        vol.Optional(
+            CONF_WILL_RETAIN,
+            description={"default": bool(will.get("retain", True))},
+        ): bool_field(),
         vol.Optional(
             CONF_DISCOVERY, default=bool(current.get(CONF_DISCOVERY, True))
         ): bool_field(),
@@ -1567,7 +2251,7 @@ async def _async_test_config(config: dict[str, Any]) -> None:
     """
     client = MqttClient(None, config, hub_id=str(config.get(CONF_CLIENT_ID, "")))
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, client._blocking_test_connection)  # noqa: SLF001
+    await loop.run_in_executor(None, client._blocking_test_connection)  # noqa: SLF001 - paho runs here
 
 
 def certificate_errors(

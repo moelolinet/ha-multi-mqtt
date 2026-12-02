@@ -706,6 +706,25 @@ async def async_setup_entry(
     )
 
 
+async def async_setup_platform_entities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    config: ConfigType,
+    platform: Any,
+    platform_name: str,
+) -> None:
+    """Set up one entity of this platform from a block of the hub options.
+
+    The YAML and the UI both reach the platform through the hook of
+    :mod:`.yaml`, which always names the platform it is setting up.  This
+    platform spells its validation in :func:`async_setup_yaml` instead, so the
+    hook is a thin turn: the name of the platform is already carried by the
+    ``platform`` component of the block and can be dropped.
+    """
+    del platform_name
+    await async_setup_yaml(hass, entry, config, platform)
+
+
 async def async_setup_yaml(
     hass: HomeAssistant,
     entry: ConfigEntry,

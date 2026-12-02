@@ -93,6 +93,7 @@ from .const import (
     CONF_COMMAND_TOPIC,
     CONF_COMPONENT,
     CONF_ENCODING,
+    CONF_ENTITY_HASH,
     CONF_ENTITY_PICTURE,
     CONF_OBJECT_ID,
     CONF_QOS,
@@ -335,7 +336,7 @@ def _wrapper_types() -> tuple[type, ...]:
     The classes are declared further down the module than the walk that needs
     them, so the pair is resolved the first time the walk runs.
     """
-    global _WRAPPER_TYPES  # noqa: PLW0603
+    global _WRAPPER_TYPES
     if not _WRAPPER_TYPES:
         _WRAPPER_TYPES = (MqttCommandTemplate, MqttValueTemplate)
     return _WRAPPER_TYPES
@@ -385,7 +386,7 @@ def _descend(item: Any) -> list[Any]:
     # which the walk of an entity finds again through the owner of the wrapper.
     if _is_wrapper(item):
         # A renderer of this module hands over its own internals.
-        return [item.template, item._entity]  # noqa: SLF001
+        return [item.template, item._entity]
     return []
 
 
@@ -417,7 +418,7 @@ def _children(item: Any) -> list[Any]:
         try:
             if callable(attribute):
                 continue
-        except Exception:  # noqa: S112
+        except Exception:
             continue
         values.append(attribute)
     return values
@@ -467,7 +468,7 @@ def refresh_template_owners(owner: Any) -> None:
         if _is_wrapper(node):
             # The walk owns every renderer it binds, so it may use the hook the
             # renderers keep for it.
-            node._bind_owner(owner)  # noqa: SLF001
+            node._bind_owner(owner)
 
 
 async def async_prepare_config_templates(config: Mapping[str, Any]) -> None:
@@ -495,13 +496,6 @@ async def async_prepare_config_templates(config: Mapping[str, Any]) -> None:
                 value.hass = owner_hass
         if value.hass is not None and not value.is_static:
             pending.append(value)
-    if pending:
-        await asyncio.gather(
-            *(
-                value.hass.async_add_executor_job(value.ensure_valid)
-                for value in pending
-            )
-        )
 
 
 def _template_owners(value: template.Template) -> list[Any]:
@@ -1108,7 +1102,11 @@ def namespaced_unique_id(hub: MultiMqttHub, config: ConfigType) -> str | None:
     unique_id = _call_owner("config_schema", "namespaced_unique_id", hub, dict(config))
     if isinstance(unique_id, str) and unique_id:
         return unique_id
-    own = config.get(CONF_UNIQUE_ID)
+    own = (
+        config.get(CONF_UNIQUE_ID)
+        or config.get(CONF_ENTITY_HASH)
+        or config.get("unique_id")
+    )
     if isinstance(own, str) and own:
         prefix = f"{hub.hub_id}_"
         return own if own.startswith(prefix) else f"{prefix}{own}"
@@ -2778,10 +2776,15 @@ class MultiMqttPlatformEntity(MultiMqttEntity):
         discovery payload arrives through the schema, which validates it outside
         of an entity context.
         """
+        named_hash = config.get(CONF_ENTITY_HASH)
         new_config = validate_entity_config(
             self._platform_name or self._platform_domain,
             bind_config_templates(self.hass, dict(config)),
         )
+        if isinstance(named_hash, str) and named_hash:
+            # Republished by the UI: the identity of the block is the record of
+            # the entity, so it survives the re-validation (which cannot know it).
+            new_config[CONF_ENTITY_HASH] = named_hash
         new_config[CONF_PLATFORM] = self._platform_name or self._platform_domain
         # The payload was re-validated from scratch, so every optional block
         # it did not mention now carries the schema default again.  Keep the
@@ -3128,7 +3131,7 @@ def yaml_hash(config: Mapping[str, Any]) -> str:
     payload = {
         key: str(value) if not isinstance(value, (int, float, bool)) else value
         for key, value in config.items()
-        if key not in (CONF_PLATFORM, CONF_HUB)
+        if key not in (CONF_PLATFORM, CONF_HUB, CONF_ENTITY_HASH)
     }
     encoded = json.dumps(payload, sort_keys=True, default=str).encode()
     return hashlib.sha256(encoded).hexdigest()[:16]
@@ -3150,11 +3153,21 @@ async def async_setup_platform_yaml(
     book["entity_platform"] = platform
     book.setdefault("entity_type", entity_type)
     yaml_entities: dict[str, Any] = book.setdefault("yaml", {})
+    # A block created by the UI carries its own identity: the options flow has to
+    # find the entity again after a restart to edit or remove it, and a change of
+    # an unrelated field must not read as "one entity vanished, another appeared".
+    # The key is no part of the platform schema, so it leaves the block here and
+    # is put back by :meth:`MultiMqttPlatformEntity.apply_config`.
+    named_hash = config.pop(CONF_ENTITY_HASH, None)
     hash_key = discovery_hash if discovery_hash is not None else yaml_hash(config)
+    if isinstance(named_hash, str) and named_hash:
+        hash_key = named_hash
     existing = yaml_entities.get(hash_key)
     if existing is not None:
         existing.apply_config(dict(config))
         return
+    if isinstance(named_hash, str) and named_hash:
+        config[CONF_ENTITY_HASH] = named_hash
     validated = validate_entity_config(domain, dict(config))
     unique_id = namespaced_unique_id(hub, validated)
     if unique_id is None:
@@ -3174,7 +3187,7 @@ async def async_setup_platform_yaml(
     else:
         validated[CONF_UNIQUE_ID] = unique_id
     new_entity = entity_type(hass, hub, validated, validated)
-    new_entity._discovery_hash = hash_key  # noqa: SLF001
+    new_entity._discovery_hash = hash_key
     yaml_entities[hash_key] = new_entity
     await platform.async_add_entities([new_entity])
 
@@ -3243,7 +3256,7 @@ _COMMON_PLATFORM_BLOCKS: tuple[VolSchemaType, ...] | None = None
 
 def _shared_blocks() -> tuple[VolSchemaType, ...]:
     """Return the shared schema blocks every entity configuration accepts."""
-    global _COMMON_PLATFORM_BLOCKS  # noqa: PLW0603
+    global _COMMON_PLATFORM_BLOCKS
     if _COMMON_PLATFORM_BLOCKS is None:
         from . import config_schema as cs
 
@@ -3264,7 +3277,7 @@ def publish_controller_config(entity_obj: MultiMqttEntity) -> None:
     """Log the controller configuration of *entity_obj* at debug level."""
     _LOGGER.debug(
         "Configured %s entity %s on hub %s: %s",
-        entity_obj._platform_name,  # noqa: SLF001
+        entity_obj._platform_name,
         entity_obj.entity_id,
         entity_obj.hub_id,
         sorted(entity_obj.config),

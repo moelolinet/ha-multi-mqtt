@@ -698,7 +698,7 @@ class MqttClient:
         line = "[trace] " + (message % args) + chr(10)
         target = _TRACE_TARGET
         if target is None:
-            print(line, end="", flush=True)  # noqa: T201
+            print(line, end="", flush=True)
             return
         try:
             with open(target, "a", encoding="utf-8") as handle:
@@ -771,7 +771,7 @@ class MqttClient:
             self._connect_error,
             self._connected,
             self._stopped,
-            client._thread,  # noqa: SLF001 - paho stores it there
+            client._thread,
             client.socket,
         )
         if self._connack_flag and self._connect_error is None:
@@ -842,7 +842,7 @@ class MqttClient:
             "drain: readable=%s partial=%s queued=%s",
             readable,
             partial,
-            len(client._out_packet),  # noqa: SLF001
+            len(client._out_packet),
         )
         if not readable:
             # Nothing more can be read: either the attempt is still waiting for
@@ -866,7 +866,7 @@ class MqttClient:
         """
         sockpair = getattr(client, "_sockpairW", None)
         if sockpair is None:
-            client._call_socket_register_write()  # noqa: SLF001
+            client._call_socket_register_write()
             return
         with contextlib.suppress(Exception):
             # The byte paho itself uses to break its own select().
@@ -889,16 +889,16 @@ class MqttClient:
         owner = threading.get_ident()
         real = getattr(client, "_multi_mqtt_real_packet_write", None)
         if real is None:
-            real = client._packet_write  # noqa: SLF001
+            real = client._packet_write
 
             def _held() -> mqtt.MQTTErrorCode:
                 if getattr(client, "_multi_mqtt_hold", None) == threading.get_ident():
                     return mqtt.MQTTErrorCode.MQTT_ERR_SUCCESS
                 return real()  # type: ignore[no-any-return]
 
-            client._multi_mqtt_real_packet_write = real  # noqa: SLF001
-            client._packet_write = _held  # noqa: SLF001
-        client._multi_mqtt_hold = owner  # noqa: SLF001
+            client._multi_mqtt_real_packet_write = real
+            client._packet_write = _held
+        client._multi_mqtt_hold = owner
 
     def _write_held(self, client: mqtt.Client) -> bool:
         """Write a queued packet from the thread that holds the queue of paho.
@@ -924,7 +924,7 @@ class MqttClient:
         packet = queue[0]
         data = packet["packet"][packet["pos"] :]
         try:
-            written = client._sock_send(data)  # noqa: SLF001 - paho write path
+            written = client._sock_send(data)
         except (BlockingIOError, ssl.SSLWantWriteError):
             return False
         except OSError as err:
@@ -953,19 +953,19 @@ class MqttClient:
         :meth:`_hold_writes`) precisely so that the birth message cannot leave
         before the caller had a chance to register its subscriptions.
         """
-        if client._thread is None:  # noqa: SLF001 - paho stores it there
-            client._thread_terminate = False  # noqa: SLF001
-            client._sockpairR, client._sockpairW = (  # noqa: SLF001
-                mqtt._socketpair_compat()  # noqa: SLF001
+        if client._thread is None:
+            client._thread_terminate = False
+            client._sockpairR, client._sockpairW = (
+                mqtt._socketpair_compat()
             )
             thread = threading.Thread(
-                target=client._thread_main,  # noqa: SLF001
-                name=f"paho-mqtt-client-{client._client_id.decode()}",  # noqa: SLF001
+                target=client._thread_main,
+                name=f"paho-mqtt-client-{client._client_id.decode()}",
             )
             thread.daemon = True
             thread.start()
-            client._thread = thread  # noqa: SLF001
-        self._thread = client._thread  # noqa: SLF001 - paho owns the thread
+            client._thread = thread
+        self._thread = client._thread
 
     def _release_writes(self, client: mqtt.Client) -> None:
         """Let the held outbound queue go to the broker, in order.
@@ -980,8 +980,8 @@ class MqttClient:
         """
         if getattr(client, "_multi_mqtt_hold", None) is None:
             return
-        client._multi_mqtt_hold = None  # noqa: SLF001 - our own attribute
-        if client._out_packet:  # noqa: SLF001 - paho outbound queue
+        client._multi_mqtt_hold = None
+        if client._out_packet:
             self._force_write(client)
 
     def _resubscribe(self, client: mqtt.Client) -> None:
@@ -1729,7 +1729,7 @@ class MqttClient:
             # matched against the outbound queue when the packet leaves (see
             # :func:`note_subscribe_sent`).
             mid = int(mid)
-            client._mm_pending_subscribes.appendleft((mid, topic))  # noqa: SLF001
+            client._mm_pending_subscribes.appendleft((mid, topic))
             open_subscriptions(client)[mid] = topic
         return rc_int
 
@@ -2276,7 +2276,7 @@ class MqttClient:
         # paho has no hook for a written SUBSCRIBE; the hub answers the one it
         # registers with a method, and the queue of filters it keeps is handed to
         # the client so that the observation of a written packet can reach it.
-        client._mm_pending_subscribes = deque()  # noqa: SLF001
+        client._mm_pending_subscribes = deque()
         # The client the hooks of this hub currently answer for (see
         # :meth:`_note_outbound_subscribes`).
         self._hook_client = client
@@ -2499,7 +2499,7 @@ def _queue_is_empty(client: mqtt.Client) -> bool:
     """
     try:
         partial = getattr(client, "out_write", None) or b""
-        return not client._out_packet and getattr(  # noqa: SLF001
+        return not client._out_packet and getattr(
             client, "out_pos", 0
         ) >= len(partial)
     except Exception:  # pragma: no cover - paho internals may move
@@ -2546,7 +2546,7 @@ def _packet_is_complete(client: mqtt.Client) -> bool:
     still holds that length, so for them the counter is compared with the length
     it started from.
     """
-    packet = client._in_packet  # noqa: SLF001 - paho read state
+    packet = client._in_packet
     command = packet["command"]
     if command == 0:
         return False
@@ -2858,7 +2858,7 @@ def suback_notes(client: mqtt.Client | None) -> dict[int, list[str]]:
     notes: dict[int, list[str]] | None = getattr(client, "_mm_suback_topics", None)
     if notes is None:
         notes = {}
-        client._mm_suback_topics = notes  # noqa: SLF001
+        client._mm_suback_topics = notes
     return notes
 
 
@@ -2869,7 +2869,7 @@ def open_subscriptions(client: mqtt.Client | None) -> dict[int, str]:
     notes: dict[int, str] | None = getattr(client, "_mm_open_subscriptions", None)
     if notes is None:
         notes = {}
-        client._mm_open_subscriptions = notes  # noqa: SLF001
+        client._mm_open_subscriptions = notes
     return notes
 
 

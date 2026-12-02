@@ -231,6 +231,18 @@ def _wait_for_topic(
     return collector.wait_for_topic(topic, count, timeout)
 
 
+#: The seconds one round trip to the loop of :class:`HaThread` may take.
+#:
+#: The body actions of these tests answer in milliseconds when a broker on the
+#: local network is healthy, so the number is not there to make a stuck hub look
+#: alive.  It is there for ``async_stop`` of a Home Assistant that unloads a hub
+#: whose socket crosses the internet: such an unload joins the network thread of
+#: a client that is still waiting to write its DISCONNECT, and a service that is
+#: slow or has closed the connection already holds that join until the keepalive
+#: of the client gives up -- ninety seconds of the default keepalive, measured in
+#: a suite that had already passed every one of its assertions.
+_CALL_TIMEOUT = float(os.environ.get("MULTI_MQTT_CALL_TIMEOUT", "300"))
+
 class HaThread:
     """Run one HomeAssistant (and its hubs) on a dedicated event loop."""
 
@@ -269,17 +281,26 @@ class HaThread:
         if not ready.wait(30):
             raise RuntimeError("the HA worker thread did not start")
 
-    def call(self, coro_factory: Callable[[], Any]) -> Any:
-        """Run *coro_factory()* on the HA loop, blocking for the result."""
+    def call(self, coro_factory: Callable[[], Any], timeout: float = _CALL_TIMEOUT) -> Any:
+        """Run *coro_factory()* on the HA loop, blocking for the result.
+
+        The round trip has the patience of ``_CALL_TIMEOUT``: an action on that
+        loop is done by the event loop of the worker thread, and a Home Assistant
+        that unloads a hub over the internet -- the teardown of the whole
+        instance below -- has more to wait for than the socket of a broker on the
+        local network.
+        """
         assert self.loop is not None
         return asyncio.run_coroutine_threadsafe(coro_factory(), self.loop).result(
-            timeout=60
+            timeout=timeout
         )
 
     def stop(self) -> None:
         """Stop HomeAssistant and the worker thread."""
         hass = self.hass
         if hass is not None:
+            # Stopping is allowed longer than a body action: it joins the paho
+            # threads of every client the instance opened.
             self.call(hass.async_stop)
         self._stop.set()
         if self.thread is not None:
@@ -496,7 +517,11 @@ def _unload(hub: MultiMqttHub) -> None:
     async def _do() -> None:
         assert await hub.hass.config_entries.async_unload(hub.entry.entry_id)
 
-    asyncio.run_coroutine_threadsafe(_do(), loop).result(timeout=30)
+    # Unloading joins the network thread of the client, which writes a DISCONNECT
+    # first; the reader of a public broker waits on a socket across the internet,
+    # so the call gets the patience of ``_CALL_TIMEOUT`` rather than the thirty
+    # seconds a broker on the local network is unloaded in.
+    asyncio.run_coroutine_threadsafe(_do(), loop).result(timeout=_CALL_TIMEOUT)
 
 
 def _wait_publish(hub: MultiMqttHub, topic: str, payload: str, **kwargs: Any) -> None:

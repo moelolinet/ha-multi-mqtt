@@ -83,6 +83,21 @@ CONF_RECONNECT_BACKOFF_MIN: Final = "reconnect_backoff_min"
 CONF_RECONNECT_BACKOFF_MAX: Final = "reconnect_backoff_max"
 CONF_DEFAULT_ENCODING: Final = "default_encoding"
 
+#: The entity blocks a hub carries in its options (a dict keyed by platform).
+#: Entities can be added
+#: through the UI as well (the options flow writes them here), which is why the
+#: key lives beside the hub options rather than in the YAML module.
+CONF_ENTITIES: Final = "entities"
+
+#: The key identifying one UI-added entity inside those blocks.
+#:
+#: The identity of an entity doubles as its unique id -- that is what makes it
+#: survive a restart of the hub and a rename of its name -- so the key is the
+#: ordinary ``unique_id`` of the platform schema rather than a private name.  A
+#: block whose unique id the UI did not write is identified by the value itself,
+#: which keeps an entity the user gave a unique id editable from the list too.
+CONF_ENTITY_HASH: Final = "unique_id"
+
 # ---------------------------------------------------------------------------
 # Payload / YAML keys shared with the official integration
 # ---------------------------------------------------------------------------
@@ -207,6 +222,10 @@ DATA_HUBS: Final = DOMAIN + ".hubs"
 #: Bookkeeping of the platform objects the YAML configuration created.
 DATA_YAML_HANDLES: Final = DOMAIN + ".yaml_handles"
 DATA_YAML: Final = DOMAIN + ".yaml"
+#: Bookkeeping of the platform objects the entities of a hub created, keyed by
+#: hub id and platform.  Both sources share it on purpose: an entity is an
+#: entity, and one hub may create the same platform object once for all of them.
+DATA_ENTITY_HANDLES: Final = DOMAIN + ".entity_handles"
 DATA_LISTENERS: Final = DOMAIN + ".listeners"
 
 # ---------------------------------------------------------------------------

@@ -455,7 +455,7 @@ class MqttAlarmControlPanel(MultiMqttPlatformEntity, AlarmControlPanelEntity):
         text = _payload_text(msg.payload)
         parsed = parse_json_dict(text)
         if parsed is not None and self._is_json_extractor(
-            self._state_template._value_template  # noqa: SLF001
+            self._state_template._value_template
         ):
             state = _state_from_json(parsed)
             self._attr_changed_by = parsed.get(JSON_CHANGED_BY_KEY)
