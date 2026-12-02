@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "multi_mqtt"
-VERSION: Final = "0.1.2"
+VERSION: Final = "0.1.3"
 
 #: The entity platforms a hub config entry sets up.  ``device_automation`` and
 #: ``tag`` are not entity platforms and are wired up by the integration setup

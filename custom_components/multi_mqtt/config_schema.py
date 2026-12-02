@@ -333,6 +333,10 @@ ORIGIN_INFO_SCHEMA = vol.Schema(
 
 BASE_SCHEMA = vol.Schema(
     {
+        # The hash that names a UI entity for editing.  It is written by the
+        # options flow and read by the loader of the stored entities, and no
+        # platform asks for it, so the shared block is where it belongs.
+        vol.Optional(CONF_ENTITY_HASH): string,
         vol.Optional(
             CONF_AVAILABILITY_MODE, default=DEFAULT_AVAILABILITY_MODE
         ): AVAILABILITY_MODE_SCHEMA,

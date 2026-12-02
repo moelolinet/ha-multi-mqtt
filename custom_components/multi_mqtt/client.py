@@ -955,9 +955,7 @@ class MqttClient:
         """
         if client._thread is None:
             client._thread_terminate = False
-            client._sockpairR, client._sockpairW = (
-                mqtt._socketpair_compat()
-            )
+            client._sockpairR, client._sockpairW = mqtt._socketpair_compat()
             thread = threading.Thread(
                 target=client._thread_main,
                 name=f"paho-mqtt-client-{client._client_id.decode()}",
@@ -2499,9 +2497,7 @@ def _queue_is_empty(client: mqtt.Client) -> bool:
     """
     try:
         partial = getattr(client, "out_write", None) or b""
-        return not client._out_packet and getattr(
-            client, "out_pos", 0
-        ) >= len(partial)
+        return not client._out_packet and getattr(client, "out_pos", 0) >= len(partial)
     except Exception:  # pragma: no cover - paho internals may move
         return True
 

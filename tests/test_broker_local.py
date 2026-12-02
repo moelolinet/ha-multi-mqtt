@@ -243,6 +243,7 @@ def _wait_for_topic(
 #: a suite that had already passed every one of its assertions.
 _CALL_TIMEOUT = float(os.environ.get("MULTI_MQTT_CALL_TIMEOUT", "300"))
 
+
 class HaThread:
     """Run one HomeAssistant (and its hubs) on a dedicated event loop."""
 
@@ -281,7 +282,9 @@ class HaThread:
         if not ready.wait(30):
             raise RuntimeError("the HA worker thread did not start")
 
-    def call(self, coro_factory: Callable[[], Any], timeout: float = _CALL_TIMEOUT) -> Any:
+    def call(
+        self, coro_factory: Callable[[], Any], timeout: float = _CALL_TIMEOUT
+    ) -> Any:
         """Run *coro_factory()* on the HA loop, blocking for the result.
 
         The round trip has the patience of ``_CALL_TIMEOUT``: an action on that

@@ -97,8 +97,15 @@ integration does:
    entity namespace, reconnect backoff limits.
 
 A connection problem on submit returns you to the sheet that owns the faulty
-field. Everything the wizard did not ask for stays editable under
-**Configure** on the hub's entry, where the same groups reappear.
+field. Saving the hub lands on **Manage entities**, where a new entity is added
+through a platform picker and a form laid out like the official one: the device
+identity first (identifiers, name, manufacturer, model, configuration url) and
+the state/command topics of the platform, with everything optional behind a
+**Show optional settings** switch. The wizard never asks for a field the YAML
+schema does not know.
+
+Everything the wizard did not ask for stays editable under **Configure** on the
+hub's entry, where the same groups reappear, along with **Entity settings**.
 
 The hub entry offers **Configure** (options: the same fields as the Advanced
 sheet), **Reconfigure** (broker/address changes) and a **Re-authenticate**
@@ -299,8 +306,9 @@ MIT — see [LICENSE](LICENSE).
 2. **TLS**——CA 证书、客户端证书与私钥（PEM 文本）、TLS 版本、可选“忽略证书校验”。
 3. **高级**——keepalive、在线/遗嘱消息、发现开关与前缀、实体命名空间、重连退避上下限。
 
-提交时的连接问题会把你带回拥有该问题字段的那一张表单。向导没问的选项都还能在中枢条目上的
-**配置**里改，那边按同样的分组重新出现。
+提交时的连接问题会把你带回拥有该问题字段的那一张表单。保存中枢之后进入**管理实体**：可以在这里添加实体，也可以选中已有实体做编辑或移除。添加时先选实体类型（sensor、switch、light、climate 等 27 个平台），再进入该平台的表单——表单照官方「配置 MQTT 设备详细信息」那屏排：先是设备身份（设备标识、设备名称、制造商、型号、配置网址）与本平台的核心字段（状态主题、名称、QoS、消息过期时间、可用性），其余字段收在“显示可选设置”开关后面；向导不会问 YAML 架构不认识的东西。
+
+向导没问的选项都还能在中枢条目上的**配置**里改，那边按同样的分组重新出现，另有**实体设置**一屏。
 
 条目支持 **配置（options）**（与高级页字段一致）、**重新配置**（改 broker 地址）以及凭据被拒时出现的 **重新认证** 流程。broker 暂时不可达时条目照常加载，hub 显示为"离线"并按指数退避持续重试，不会把条目标记为失败。
 

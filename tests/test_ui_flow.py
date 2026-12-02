@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.multi_mqtt import config_flow as cf
 from custom_components.multi_mqtt import ui_schema
@@ -575,6 +576,70 @@ async def test_an_entity_can_be_edited_and_removed(
     )
     await hass.async_block_till_done()
     assert CONF_ENTITIES not in entry.options or not entry.options[CONF_ENTITIES]
+
+
+def test_a_submission_that_names_another_platform_is_refused() -> None:
+    """The platform row of the sheet outranks the caller of the form."""
+    merged, errors = ui_schema.clean_entity_form(
+        "sensor",
+        {},
+        {
+            "name": "T",
+            "state_topic": "home/t",
+            ui_schema.CONF_ADVANCED_FIELDS: False,
+            "entity_platform": "switch",
+        },
+    )
+    assert errors
+    assert "sensor" not in str(merged.get("platform", ""))
+
+
+def test_a_device_identity_of_nothing_drops_the_block() -> None:
+    """A form that names no device row leaves no empty device block behind.
+
+    Clearing the identity of an entity is how its device detaches from it, so an
+    answer sheet whose device rows are all empty must not store ``{}`` as a
+    device: the platform would create a device with nothing to identify it.
+    """
+    merged, errors = ui_schema.clean_entity_form(
+        "sensor",
+        {"name": "old", "state_topic": "home/t", "device": {"name": "d"}},
+        {
+            "name": "old",
+            "state_topic": "home/t",
+            ui_schema.CONF_ADVANCED_FIELDS: True,
+            "device_ids": "",
+            "device_name": "",
+        },
+    )
+    assert errors == {}
+    assert "device" not in merged
+    assert merged["name"] == "old"
+
+
+async def test_a_stored_entity_survives_the_platform_validation(
+    hass: Any, fake_client_cls: type[FakeClient], enable_custom_integrations: None
+) -> None:
+    """The block of a UI entity is validated as stored, hash key and all.
+
+    The options of an entry carry the entities a hub must recreate after a
+    restart, and the hash that names one for editing travels inside its block.
+    Reloading the entry must therefore accept a block that carries the key; an
+    integration that only tolerated the key on the way out of the form used to
+    drop the entity as soon as the platform schema was consulted again.
+    """
+    entry = await _entry(hass)
+    await _add_sensor(hass, entry, "kept")
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    stored = entry.options[CONF_ENTITIES]["sensor"][0]
+    entity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_{stored[CONF_ENTITY_HASH]}"
+    )
+    assert entity_id is not None
+    assert stored["name"] == "kept"
 
 
 async def _entry(hass: Any) -> Any:

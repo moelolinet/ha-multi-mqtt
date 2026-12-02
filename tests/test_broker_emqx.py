@@ -219,6 +219,7 @@ def _deviation_of_the_service(failure: BaseException) -> bool:
         return True
     return "emptiness did not repeat" in text
 
+
 def test_emqx_retained_message(
     emqx_hub: MultiMqttHub, emqx_reader: dict[str, Any]
 ) -> None:

@@ -30,7 +30,8 @@ config entry == one broker connection == one **hub**. Nothing is imported from
 | `yaml.py` | `multi_mqtt:` YAML config -> entities |
 | `websocket_api.py` | `multi_mqtt/subscribe` + `multi_mqtt/hubs` debug API |
 | `diagnostics.py` | redacted diagnostics |
-| `config_flow.py` | UI add/edit/reauth/reconfigure |
+| `config_flow.py` | UI add/edit/reauth/reconfigure: the broker wizard, the options sheets and the entity screens |
+| `ui_schema.py` | the entity forms of those screens: which platform fields the UI offers, which selector renders each one, and how a submission folds back into the platform schema |
 | `__init__.py` | entry setup, platform forwarding, services, HA-stop hook |
 
 ## 2. Runtime object
@@ -213,14 +214,45 @@ async def async_setup_yaml(
 - Unloading a config entry must leave no tasks, no threads, no subscriptions and
   no entities behind (`EntityPlatform.async_reset` is used for that).
 
-## 8. Status entity
+## 8. Config wizard
+
+The flow asks for the broker and nothing else first, the way the official MQTT
+integration does.  Three sheets own the connection -- `broker` (name, host, port,
+credentials, and the transport, protocol and WebSocket fields behind *Advanced
+options*), `tls`, and `advanced` (birth, will, discovery, keepalive, backoff).
+Saving the entry lands on `entity_list`, the manage screen of the hub: one row per
+entity the hub already carries plus *Add an entity*, and the answer picks the next
+step.  Adding goes through `entity_type` (a platform picker over the platforms of
+`ui_platforms()`) and then `entity`, the form of that platform.  Editing reuses
+`entity` with the stored block prefilled, and a remove answer drops the block.
+
+The form of a platform is generated, not hand-listed: `ui_schema.py` takes the
+platform's own `PLATFORM_SCHEMA`, keeps every key it can render, and drops the
+ones a hub fixes for its entities.  `form_schema()` returns the voluptuous schema
+of the sheet -- required fields first, the rest behind the
+`advanced_fields` switch -- and `selector_for()` picks the selector from the
+validators, so a topic gets a text row with the MQTT validator, a QoS a dropdown,
+a duration a duration box.  `clean_entity_form()` folds the nested answers of the
+device and origin blocks back into the shape the platform schema accepts and
+rejects what the schema rejects, which is what the sheet reports as a form error
+rather than a stack trace.  `block_summary()` writes the one-line description of a
+stored entity for the manage screen.
+
+The nested keys of the device and origin blocks are flattened with a prefix
+(`device_model`, `origin_friendly_name`) because a config-entry form is a flat
+mapping; the mapping lives in `NESTED_FORM_BLOCKS`, and `CORE_DEVICE_KEYS` is the
+part of the device identity the first screen shows.  Everything the wizard does not
+ask for keeps its place under **Configure**, which offers the same groups the
+wizard has plus the `entity` row that opens this half of the flow.
+
+## 9. Status entity
 
 Every hub creates a `binary_sensor` "connected" diagnostic entity in
 `__init__.py` (not via discovery) with `unique_id = f"{hub.hub_id}_connected"`,
 `entity_category=DIAGNOSTIC`, device = the hub device (identifiers
 `("multi_mqtt", hub.hub_id)`).
 
-## 9. Packaging metadata
+## 10. Packaging metadata
 
 - `hacs.json` is the HACS gate: it declares `homeassistant` **2025.1.4** as the
   minimum supported release (the version `requirements-test.txt` pins and the

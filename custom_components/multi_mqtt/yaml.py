@@ -214,7 +214,7 @@ def _ui_blocks(
                 continue
             block = dict(entity)
             block_hash = (
-                str(block.pop(CONF_ENTITY_HASH, ""))
+                str(block.get(CONF_ENTITY_HASH) or "")
                 or str(block.get(CONF_UNIQUE_ID) or "")
                 or yaml_hash(block)
             )

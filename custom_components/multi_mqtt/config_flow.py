@@ -142,12 +142,14 @@ HUB_OPTION_KEYS: frozenset[str] = frozenset(
     }
 )
 
-#: The option keys the settings form may answer.  The marker of the entity
-#: dropdown travels with the submission without naming any of them, so the
-#: write of the form takes exactly these keys and nothing else; the set is
-#: finished at the bottom of this module, where the flat birth/will keys of the
-#: form are known (see :data:`BIRTH_WILL_FORM_KEYS`).
-OPTION_FORM_KEYS: frozenset[str] = frozenset(HUB_OPTION_KEYS) - {CONF_ENTITIES}
+#: The option keys the settings form may answer, before the flat birth/will rows
+#: are known.  The marker of the entity dropdown travels with the submission
+#: without naming any of them, so the write of the form takes exactly the keys of
+#: :data:`OPTION_FORM_KEYS`, which is finished at the bottom of this module from
+#: this provisional set (see :data:`BIRTH_WILL_FORM_KEYS`).
+_PROVISIONAL_OPTION_FORM_KEYS: frozenset[str] = frozenset(HUB_OPTION_KEYS) - {
+    CONF_ENTITIES
+}
 
 STEP_BROKER = "broker"
 STEP_TLS = "tls"
@@ -1968,7 +1970,7 @@ BIRTH_WILL_FORM_KEYS: Final[frozenset[str]] = frozenset(
 #: travel under their flat keys rather than as ``birth`` / ``will``, so the write
 #: of the form takes the options of the hub and the rows of the two blocks.
 OPTION_FORM_KEYS: frozenset[str] = (
-    frozenset(OPTION_FORM_KEYS) - {CONF_BIRTH, CONF_WILL}
+    frozenset(_PROVISIONAL_OPTION_FORM_KEYS) - {CONF_BIRTH, CONF_WILL}
 ) | BIRTH_WILL_FORM_KEYS
 
 

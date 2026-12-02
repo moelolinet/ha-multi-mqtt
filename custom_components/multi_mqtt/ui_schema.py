@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from importlib import import_module
 from typing import Any, Final
 
@@ -368,7 +368,12 @@ def _peel(value: Any) -> Any:
 def _in_container(value: Any) -> list[Any] | None:
     """Return the answers of one ``vol.In`` (also behind a wrapper), or None."""
     if isinstance(value, vol.In):
-        return list(value.container)
+        container: Any = value.container
+        if isinstance(container, (str, bytes)):
+            return [container]
+        if isinstance(container, Iterable):
+            return list(container)
+        return None
     for attr in ("type", "validator"):
         inner = getattr(value, attr, None)
         if inner is not None and inner is not value:
@@ -1003,12 +1008,20 @@ def clean_entity_form(
     """
     merged = dict(current or {})
     form = dict(user_input)
+    # The sheet the user filled names its own platform; a submission that
+    # disagrees with the caller is refused rather than filed away somewhere.
+    # The row is spelled by :mod:`.config_flow`, which owns the step it belongs
+    # to; it names no configuration value of the stored block.
+    named = form.get("entity_platform")
+    if isinstance(named, str) and named and named != platform:
+        return merged, {"base": f"the form was built for {named}, not {platform}"}
     # A closed expander submits nothing rather than zeroes, and a submission can
     # carry the markers of the flow around it (the entity dropdown of the settings
     # form travels with every sheet), so the keys that name no field of this
     # platform are dropped before the rest is merged into the block.
     form.pop(CONF_ADVANCED_FIELDS, None)
     offered = {field.key for field in fields_of(platform)} | DEVICE_FIELD_NAMES
+    offered.add("entity_platform")
     offered |= {row for rows in NESTED_FORM_BLOCKS.values() for row in rows.values()}
     form = {key: value for key, value in form.items() if key in offered}
 
