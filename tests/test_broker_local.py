@@ -18,17 +18,22 @@ smoke test against the EMQX public broker lives in ``test_broker_emqx.py``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import datetime
 import logging
 import os
 import threading
 import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import TimeoutError as FuturesTimeout
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 import pytest
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import INSTANCES
 
 from custom_components.multi_mqtt.const import DATA_HUBS, DOMAIN
 from custom_components.multi_mqtt.hub import MultiMqttHub
@@ -148,17 +153,23 @@ class Collector:
 
     def _available(self, topic: str | None) -> int:
         """Return how many deliveries of *topic* no wait has taken yet."""
+        start = max(self._taken, self._untouched)
         if topic is None:
-            return len(self.messages) - self._taken
+            return len(self.messages) - start
         return sum(
             1
-            for index in range(self._taken, len(self.messages))
+            for index in range(start, len(self.messages))
             if self.messages[index][0] == topic
         )
 
     def _take(self, topic: str | None, count: int) -> None:
-        """Mark the first *count* untaken deliveries of *topic* as taken."""
-        index = self._taken
+        """Mark the first *count* untaken deliveries of *topic* as taken.
+
+        A copy that a read of the store took is untaken for a wait as well, so
+        the scan begins behind both readers; the mark covers everything it passed
+        over so that a wait cannot answer itself with a delivery already read.
+        """
+        index = max(self._taken, self._untouched)
         while index < len(self.messages):
             if topic is None or self.messages[index][0] == topic:
                 if topic is not None:
@@ -166,7 +177,7 @@ class Collector:
                         self._taken_per_topic.get(topic, 0) + 1
                     )
                 count -= 1
-                self._taken = index + 1
+                self._taken = self._untouched = index + 1
                 if not count:
                     return
             index += 1
@@ -253,11 +264,21 @@ class HaThread:
         self.hass: Any = None
         self.thread: threading.Thread | None = None
         self._stop = threading.Event()
+        #: the hand that halts a guest loop, grown when the thread starts
+        self.halt_the_loop: Callable[[asyncio.AbstractEventLoop], None] | None = None
+        #: what the thread and its caller report to one another: ``stopped`` once
+        #: the caller of a stop has been told about it, so that the thread does not
+        #: report the same case twice, and ``error`` for a stop that did not come
+        #: back or that did not do its work
+        self.box: dict[str, Any] = {}
+        #: the zone of the host, taken when the thread brings its instance up
+        self.time_zone: datetime.tzinfo = datetime.UTC
 
     def start(self) -> None:
         """Start the worker thread with a fresh HomeAssistant."""
         ready = threading.Event()
-        box: dict[str, Any] = {}
+        box = self.box
+        box.clear()
 
         async def _main() -> None:
             from pytest_homeassistant_custom_component.common import (
@@ -265,6 +286,8 @@ class HaThread:
             )
 
             self.loop = asyncio.get_running_loop()
+            # the zone of the host, which the setup of this instance moves
+            self.time_zone = dt_util.DEFAULT_TIME_ZONE
             async with async_test_home_assistant() as hass:
                 # (re-)allow custom integrations (same as the phcc fixture).
                 from homeassistant import loader as ha_loader
@@ -277,7 +300,59 @@ class HaThread:
                     await asyncio.sleep(0.05)
                 self.hass = None
 
-        self.thread = threading.Thread(target=lambda: asyncio.run(_main()), daemon=True)
+        def halt_the_loop(loop: asyncio.AbstractEventLoop) -> None:
+            """Bring the loop of a guest to a halt, whoever asks for it.
+
+            A loop that is not running has nothing left to halt; a loop that is
+            running is asked to come to a halt and is turned over by hand until the
+            halt is reached, which is what the thread that owns the loop and a
+            caller that gave up on a stop of that loop both do alike.
+            """
+            with contextlib.suppress(Exception):
+                if loop.is_running():
+                    loop.call_soon_threadsafe(loop.stop)
+                    while loop.is_running():
+                        loop.process_events()
+
+        self.halt_the_loop = halt_the_loop
+
+        def _run() -> None:
+            # A teardown that hung -- the ``async_stop`` of a hub whose socket
+            # crosses the internet, outliving the patience of the call -- leaves the
+            # instance half stopped, its loop still serving the stop its caller gave
+            # up on, and one of its executor workers parked behind it.  The runner of
+            # ``asyncio.run`` blames such a worker for the loop it will not close, and
+            # its thread is gone by the time it says so, so the loop goes under the
+            # hand of this thread itself: it is halted and then closed over the work
+            # left on it, without an answer from that work.  What the stop cost is
+            # told by the first of the two who can still tell it: the caller that gave
+            # up on it hears the failure of its own call, and this thread tells it as
+            # it unwinds when nobody reached the stop at all.  Either way the
+            # interpreter is left clean for the fixtures that inspect it between the
+            # cases, which is what a teardown across the internet owes the suite that
+            # owns the interpreter.
+            failure_of_the_runner: BaseException | None = None
+            try:
+                asyncio.run(_main())
+            except BaseException as failure:
+                failure_of_the_runner = failure
+            loop = self.loop
+            if loop is not None and not loop.is_closed():
+                halt_the_loop(loop)
+                with contextlib.suppress(Exception):
+                    loop.close()
+            if failure_of_the_runner is not None:
+                raise failure_of_the_runner
+            if box.get("stopped") is not True:
+                # Nobody reached the stop this thread was asked to make, and the guest
+                # it ran is half stopped behind an hour nobody waits for.  A guest
+                # that is still half stopped cannot say what it was worth, so the
+                # thread that ran it is the last one who can.
+                error = box.pop("error", None)
+                if isinstance(error, BaseException):
+                    raise error
+
+        self.thread = threading.Thread(target=_run, name="mm-ha", daemon=True)
         self.thread.start()
         if not ready.wait(30):
             raise RuntimeError("the HA worker thread did not start")
@@ -298,17 +373,102 @@ class HaThread:
             timeout=timeout
         )
 
-    def stop(self) -> None:
-        """Stop HomeAssistant and the worker thread."""
+    #: The patience a caller of :meth:`stop` gives the instance it stops.  The
+    #: thread of a public-broker case widens it to the keepalive of its sockets.
+    stop_timeout = 30.0
+
+    def stop(self, restore_time_zone: bool = True) -> None:
+        """Stop HomeAssistant and the worker thread.
+
+        A live instance is a guest in the process of the suite: its time zone and
+        the loop it ran over belong to the interpreter the fixtures of
+        pytest-homeassistant inspect between the cases.  An ``async_stop`` that
+        outlives the patience of the call -- the teardown of a hub whose socket
+        crosses the internet -- leaves the instance half stopped and its zone of the
+        module of dates still in place, so the zone goes back to what the host had
+        when this thread brought the instance up, unless *restore_time_zone* says
+        that this thread was not the one that moved it.
+
+        What such a stop costs is told by whoever is left to tell it: the caller that
+        gave up on it hears the failure from this call, and the thread which ran the
+        instance tells it as it unwinds when nobody reached the stop at all (see
+        :meth:`start`).  Either way the instance goes out of the record the harness of
+        the suite keeps of the cases: what that harness asks of a leftover instance is
+        a call of its stop upon a loop this thread is not going to run again.
+        """
         hass = self.hass
         if hass is not None:
-            # Stopping is allowed longer than a body action: it joins the paho
-            # threads of every client the instance opened.
-            self.call(hass.async_stop)
+            with contextlib.suppress(ValueError):
+                INSTANCES.remove(hass)
+            loop = self.loop
+            assert loop is not None
+            # Stopping is allowed longer than a body action: it joins the paho threads
+            # of every client the instance opened, and a client whose link crosses the
+            # internet needs the keepalive of that client.
+            stop_call: Any = asyncio.run_coroutine_threadsafe(hass.async_stop(), loop)
+            try:
+                # The patience of the caller of a stop is the patience of the link
+                # that caller owns: a runner whose hubs own sockets is given the
+                # keepalive of those sockets, while a local runner is judged by the
+                # same window its cases are judged by -- a stop that needs longer
+                # than that is a stop the local suite wants reported.
+                stop_call.result(timeout=self.stop_timeout)
+            except FuturesTimeout:
+                # The stop of the guest is given up on, so the caller of it puts the
+                # guest away itself: the call is cancelled, which is an answer the loop
+                # still runs and the only answer that loop is ever going to get from
+                # that coroutine, and the loop is halted and closed by this caller
+                # rather than by a thread with an instance it cannot stop and nothing
+                # else left to wait for.  What the guest took from the interpreter is
+                # handed back before the failure of the stop is told, in the order the
+                # fixture that made the guest hands it back (its zone behind its record
+                # of the case): the case of the next fixture starts from what the host
+                # had, and a zone left in the hands of a guest that never finished
+                # stopping reports itself as a lingering timer two cases later.
+                if restore_time_zone:
+                    dt_util.set_default_time_zone(self.time_zone)
+                self.box["stopped"] = True
+                assert self.halt_the_loop is not None
+                self.halt_the_loop(loop)
+                with contextlib.suppress(Exception):
+                    stop_call.cancel()
+                    # The workers of the loop belong to the interpreter of the
+                    # suite rather than to the guest: a pool left behind by a
+                    # stop that was given up on parks one of its threads behind
+                    # a task that can never be handed again, and the case behind
+                    # this one answers for the thread it counts in the process.
+                    # The pool of the guest is therefore taken out of the loop
+                    # first -- a loop of the interpreter is never closed over a
+                    # pool the interpreter does not own -- and its workers are
+                    # then shut down by hand with a cancel which joins nothing,
+                    # because the work they hold belongs to a guest nobody is
+                    # waiting for any longer and a join of it would be the very
+                    # wait this caller gave up on.
+                    pool = loop._default_executor
+                    loop._default_executor = None
+                    if pool is not None:
+                        pool.shutdown(wait=False, cancel_futures=True)
+                    self.halt_the_loop(loop)
+                    loop.close()
+                error = FuturesTimeout("the instance did not finish stopping in time")
+                raise error from None
+            except Exception as failure:
+                # The stop of the guest came back and the guest did not like what it
+                # found: the instance is as good as put away, and the telling of it
+                # belongs to the caller that asked for the stop rather than to a thread
+                # which has nothing left to wait for.
+                if restore_time_zone:
+                    dt_util.set_default_time_zone(self.time_zone)
+                self.box["stopped"] = True
+                self.box["error"] = failure
+                self._stop.set()
+                raise
         self._stop.set()
         if self.thread is not None:
             self.thread.join(timeout=30)
         self.hass = None
+        if restore_time_zone:
+            dt_util.set_default_time_zone(self.time_zone)
 
 
 @pytest.fixture(params=[True], ids=["lingering"])
@@ -327,7 +487,9 @@ def ha_thread() -> Iterator[HaThread]:
     runner = HaThread()
     runner.start()
     yield runner
-    runner.stop()
+    # The instance of this thread is the one the configuration of the suite gives a
+    # zone; the thread of a public-broker case is not that host.
+    runner.stop(restore_time_zone=False)
 
 
 @pytest.fixture
@@ -466,28 +628,45 @@ def _wait_connected(hub: MultiMqttHub, timeout: float = CONNECT_TIMEOUT) -> bool
     return _connected_now(hub)
 
 
-def _publish(hub: MultiMqttHub, topic: str, payload: Any, **kwargs: Any) -> None:
-    """Publish from the test thread."""
+def _publish(
+    hub: MultiMqttHub, topic: str, payload: Any, timeout: float = 30.0, **kwargs: Any
+) -> None:
+    """Publish from the test thread.
+
+    *timeout* says how long the publish may take to reach the broker of the hub,
+    which the public-broker case widens for the reason :func:`_subscribe` gives.
+    """
     hub.hass  # keep reference (same loop)
     loop = hub.hass.loop
 
     async def _do() -> None:
         await hub.async_publish(topic, payload, **kwargs)
 
-    asyncio.run_coroutine_threadsafe(_do(), loop).result(timeout=30)
+    asyncio.run_coroutine_threadsafe(_do(), loop).result(timeout=timeout)
 
 
 def _subscribe(
-    hub: MultiMqttHub, topic: str, collector: Collector, qos: int = 1
+    hub: MultiMqttHub,
+    topic: str,
+    collector: Collector,
+    qos: int = 1,
+    timeout: float = 30.0,
 ) -> None:
-    """Subscribe from the test thread."""
+    """Subscribe from the test thread.
+
+    *timeout* is how long the round trip may run.  The suite defaults it to the
+    seconds a broker on the local network answers in, and the public-broker case
+    widens it: a hub whose link crosses the internet can be behind a reconnect when
+    the next action is posted, and an action of that link is given the patience of
+    the link rather than of a loopback broker.
+    """
     loop = hub.hass.loop
 
     async def _do() -> None:
         await hub.async_subscribe(topic, collector, qos=qos)
         collector.topics.append(topic)
 
-    asyncio.run_coroutine_threadsafe(_do(), loop).result(timeout=30)
+    asyncio.run_coroutine_threadsafe(_do(), loop).result(timeout=timeout)
 
 
 def _unsubscribe(hub: MultiMqttHub, *collectors: Collector) -> None:
@@ -527,7 +706,9 @@ def _unload(hub: MultiMqttHub) -> None:
     asyncio.run_coroutine_threadsafe(_do(), loop).result(timeout=_CALL_TIMEOUT)
 
 
-def _wait_publish(hub: MultiMqttHub, topic: str, payload: str, **kwargs: Any) -> None:
+def _wait_publish(
+    hub: MultiMqttHub, topic: str, payload: str, timeout: float = 30.0, **kwargs: Any
+) -> None:
     """Publish *payload* until it has been delivered back to *hub*.
 
     The broker is authoritative: when it refuses a publish (an internal
@@ -537,13 +718,13 @@ def _wait_publish(hub: MultiMqttHub, topic: str, payload: str, **kwargs: Any) ->
     """
     for attempt in range(3):
         collector = Collector()
-        _subscribe(hub, topic, collector)
+        _subscribe(hub, topic, collector, timeout=timeout)
         try:
             try:
                 collector.wait_for(1, timeout=2.0)
             finally:
                 collector.clear()
-            _publish(hub, topic, payload, **kwargs)
+            _publish(hub, topic, payload, timeout=timeout, **kwargs)
             if collector.wait_for(1, timeout=8.0):
                 return
         finally:
@@ -639,10 +820,13 @@ def _reader_collector(reader: dict[str, Any], topic: str) -> Collector:
     before it hands the messages of that subscription to its consumers.  The
     collector therefore has to be the consumer of the filter before the broker is
     asked for it again, so that the copy the answer brings reaches the reader.
+
+    The subscription is a round trip of the link of the reader, so *reader* may
+    say how wide its window has to be (see the reader of the public broker).
     """
     collector: Collector = reader["seen"].setdefault(topic, Collector())
     if topic not in collector.topics:
-        _subscribe(reader["hub"], topic, collector)
+        _subscribe(reader["hub"], topic, collector, timeout=reader.get("timeout", 30.0))
     return collector
 
 
@@ -651,6 +835,7 @@ def _retained_of(
     topic: str,
     *,
     timeout: float = 10.0,
+    carry: bool | float = False,
     by_flag: bool = True,
 ) -> tuple[bytes | None, bool]:
     """Return the message the broker stores for *topic*, or None when it stores
@@ -678,24 +863,101 @@ def _retained_of(
     the first delivery behind the release of the filter as the answer, whatever
     flag it carries.  Such a read reports the state of the store and not the flag
     of the copy that carried it, and the flag is what the local suite proves.
+
+    *carry* says what happens to an ask that is answered with silence.  A
+    broker on the local network answers the reopened filter at once or holds
+    nothing at all, so the filter goes back down and the next ask begins
+    behind whatever has arrived.  A shared public broker has been measured
+    answering that filter far behind any window a read is given, and a reader
+    that released the filter throws every late copy away: carried, the filter
+    stays up, the copy lands in the collector of the reader, and the next ask
+    reads the state the service was slow to serve instead of paying for it
+    with a fresh round trip.
+
+    A number says how long that carry has to prove itself, and an ask which
+    ends in silence holds its filter open for the rest of it and comes back
+    with an emptiness: a service that is slow to hand a copy to its own
+    subscriber is slow to serve that state again for a client that asks for the
+    store, and the copy the service owes a carried ask reaches the reader while
+    the ask behind it is open.  That ask begins behind the deliveries which the
+    silence of the ask before it left behind, which is what tells the state a
+    service serves late apart from the state it served at the time it was
+    asked; a read that waited out the carry inside the ask that made the
+    silence would answer the state of the moment as the state of the store,
+    which is the one answer a read of a shared service is never given the
+    permission to invent.
+
+    A service which has the copy of a clear in hand answers a re-subscription
+    with that copy, and answers the filter it keeps carrying with nothing at
+    all; *watched_absence* says that such a copy is the emptying this read asked
+    for, and that the silence which follows it is the emptiness.  A read of a
+    store on the local network never needs that tolerance, because the store
+    answers its own filter with silence and the flag of the copy tells the two
+    of them apart.
     """
     collector = _reader_collector(reader, topic)
-    _unsubscribe(reader["hub"], collector)
+    if not carry:
+        # A carried ask cannot be made again while its filter stands up: a
+        # SUBSCRIBE for a filter the client already carries does not make the
+        # broker repeat a copy, so only an ask that released its filter goes
+        # back through the sequence of a re-subscription.
+        _unsubscribe(reader["hub"], collector)
+    else:
+        # A filter which has to stand for the asks behind this one has to have
+        # stood for the answer of it: the copy a subscription brings rides the
+        # SUBSCRIBE itself, so a reader with the filter still up releases it and
+        # puts it back, and only then does it know the copies it holds describe
+        # the store behind this ask rather than the traffic before it.  A
+        # service which serves the copy of that re-SUBSCRIBE late is answered
+        # by the carry behind the release: the copy reaches the reader while
+        # the filter stands open again, and the wait for a carry holds the
+        # patience of the read itself for it.
+        _unsubscribe(reader["hub"], collector)
+        collector = _reader_collector(reader, topic)
     # Whatever the release of the filter left behind describes a broker that is
     # not the broker this read asks about: the read starts behind those deliveries.
     collector.skip_taken()
     _reader_collector(reader, topic)
     next_of = collector.next_copy if by_flag else collector.next_delivery
     deadline = time.monotonic() + timeout
+    carried = timeout if carry is True else (carry or 0.0)
+    if carried and by_flag:
+        # A broker that sets the flag of the copy it sends with a subscription
+        # says which delivery answers the ask, and a copy which arrives behind
+        # the window of the ask is a copy the next ask is glad to be handed.
+        # A read that cannot tell the copy of the store from the traffic of the
+        # moment can only answer itself out of what it holds the moment the
+        # filter goes back up, and that is the read the caller asked for.
+        collector.skip_taken()
     while time.monotonic() < deadline:
         copy = next_of(topic)
         if copy is not None:
+            if carry:
+                # A copy of a carried filter is read once, by this ask or by
+                # a wait, and the two of them share the position it read it
+                # at.
+                collector.skip_taken()
             return copy
         time.sleep(POLL_INTERVAL)
+    if carried:
+        # The filter stays up so that a copy still on its way reaches the
+        # reader, and the ask behind this one begins behind the deliveries
+        # which the silence of this ask left behind: the state a service serves
+        # for a filter it keeps carrying is the state of the store, while the
+        # state it hands out with the moment is the state of the moment.
+        collector.skip_taken()
+        return (None, False)
+    _unsubscribe(reader["hub"], collector)
     return (None, False)
 
 
-def _reopen_filter(reader: dict[str, Any], topic: str, timeout: float) -> None:
+def _reopen_filter(
+    reader: dict[str, Any],
+    topic: str,
+    timeout: float,
+    *,
+    carry: bool | float = False,
+) -> None:
     """Ask an absent *topic* of the broker one more time, on the quiet.
 
     The silence which ends an ask of an absence is not yet the proof of an
@@ -704,8 +966,15 @@ def _reopen_filter(reader: dict[str, Any], topic: str, timeout: float) -> None:
     closed reached nobody.  The filter goes back up for one more copy of the
     answer and comes down again without a publish of its own; what the broker
     hands the reader now, and only that, is the state it holds.
+
+    A read that carries its filter reopens it in that shape, or the copy the
+    reopen was meant to catch is thrown away by the release that follows it.
+
+    The reopen of a read that asks the service how long it takes to be quiet
+    waits that length, and a reopen which only has to catch a copy on its way
+    is answered by the first silence or copy it meets.
     """
-    _retained_of(reader, topic, timeout=timeout, by_flag=False)
+    _retained_of(reader, topic, timeout=timeout, by_flag=False, carry=carry)
 
 
 def _read_retained(
@@ -718,6 +987,9 @@ def _read_retained(
     require_retain_flag: bool = True,
     live_reads: int = 0,
     absence_reads: int = 1,
+    echo: bool = True,
+    carry: bool | float = False,
+    watched_absence: bool = False,
 ) -> Collector:
     """Require that the broker stores *payload*, or nothing, for *topic*.
 
@@ -754,19 +1026,30 @@ def _read_retained(
     silence reopens the filter once more behind its own round: a copy which was on
     its way while the filter stood closed is caught by that reopen, and an
     emptiness which a clear never reached would answer like a store.
+
+    *echo* and *carry* are the two further tolerances of a read that knows its
+    store is a service which does not answer within the window of one round
+    trip (see :func:`_publish_retained` and :func:`_retained_of`).
     """
     # The failure text of a round names the deliveries of that round, so the
     # first ask of it remembers where the round began.
     since = 0
     tolerant = not require_retain_flag
     reads = 1 + (live_reads if tolerant else 0)
+    carried = timeout if carry is True else (carry or 0.0)
     for attempt in range(attempts):
         # The publish of the wanted state belongs to the first ask of a round,
         # and the asks behind it reopen the filter alone: a store that holds the
         # state answers all of them alike, while the copy of a publish is
         # delivered once, to whichever of them meets it on the wire.
         since, stored, retained = _read_once(
-            reader, topic, payload, timeout, by_flag=not tolerant
+            reader,
+            topic,
+            payload,
+            timeout,
+            by_flag=not tolerant,
+            echo=echo,
+            carry=carry,
         )
         for _ in range(reads - 1):
             _, stored, retained = _read_once(
@@ -776,6 +1059,7 @@ def _read_retained(
                 timeout,
                 republish=False,
                 by_flag=not tolerant,
+                carry=carry,
             )
             if payload is None and stored is not None:
                 # The reopen of an absence was answered: whatever the first ask
@@ -784,6 +1068,19 @@ def _read_retained(
                 # the emptiness again, which is what a shared service owes a
                 # clear it has been asked for.
                 break
+        if payload is None and watched_absence and carry and stored is not None:
+            # What the ask of the carry has answered with is the copy of the
+            # emptying this read published itself, and the filter is still up for
+            # the silence that follows it: the emptiness of such a service is not
+            # the silence of a re-subscription, but the quiet behind a copy it
+            # watched go by.
+            _reopen_filter(
+                reader,
+                topic,
+                min(timeout, max(0.0, carried - timeout)),
+                carry=carry,
+            )
+            return reader["seen"][topic]
         if payload is None:
             # An emptied topic is answered with silence, which carries no flag at
             # all.  A copy of the emptying that is still on its way answers one of
@@ -795,17 +1092,21 @@ def _read_retained(
             # catches a copy still on its way and asks the store once more.
             if stored is None:
                 if attempt + 1 >= max(absence_reads, 1):
-                    _reopen_filter(reader, topic, timeout)
+                    _reopen_filter(reader, topic, timeout, carry=carry)
                     return reader["seen"][topic]
                 continue
         elif stored == payload and (retained or tolerant):
             return reader["seen"][topic]
-        if attempt + 1 < attempts:
+        if attempt + 1 < attempts and not carried:
             # The publish of the wanted state that follows a retry takes effect
             # only behind the copy the broker has just handed out, so the read
             # lets the traffic it made pass before asking again: without that
             # pause a re-publish would be answered with the copy it replaces,
-            # which is the state the caller asked for one step too early.
+            # which is the state the caller asked for one step too early.  A
+            # read that carries its filter across the asks needs no such pause
+            # -- the carry is the patience of that read, already paid for by
+            # the round trip the service was given -- and a retry of it must
+            # begin behind that round trip rather than a second after it.
             time.sleep(0.3 * (attempt + 1))
     reason = ""
     if tolerant:
@@ -828,6 +1129,8 @@ def _read_once(
     *,
     republish: bool = True,
     by_flag: bool = True,
+    echo: bool = True,
+    carry: bool | float = False,
 ) -> tuple[int, bytes | None, bool]:
     """Ask the broker for the state of *topic* once and report what it answered.
 
@@ -840,13 +1143,15 @@ def _read_once(
 
     The number of deliveries the reader held before the ask comes back with the
     answer, which is what lets the report of a failure name the copies the broker
-    really sent.  *by_flag* says how the answer of the broker is recognised (see
-    :func:`_retained_of`).
+    really sent.  *by_flag* says how the answer of the broker is recognised,
+    and *echo* and *carry* are the tolerances of the publish that puts the
+    state in place and of the ask behind it (see
+    :func:`_publish_retained` and :func:`_retained_of`).
     """
     seen: Collector = reader["seen"].setdefault(topic, Collector())
     before = len(seen.messages)
     if payload is not None and republish:
-        _publish_retained(reader, topic, payload, timeout=timeout)
+        _publish_retained(reader, topic, payload, timeout=timeout, echo=echo)
     return before, *_retained_of(reader, topic, timeout=timeout, by_flag=by_flag)
 
 
@@ -861,7 +1166,12 @@ def _seen_since(reader: dict[str, Any], topic: str, since: int) -> list[Any]:
 
 
 def _publish_retained(
-    reader: dict[str, Any], topic: str, payload: Any, *, timeout: float = 10.0
+    reader: dict[str, Any],
+    topic: str,
+    payload: Any,
+    *,
+    timeout: float = 10.0,
+    echo: bool = True,
 ) -> None:
     """Publish *payload* as the retained message of *topic*.
 
@@ -873,10 +1183,26 @@ def _publish_retained(
     delivered, which is what says the broker has taken it.  *timeout* is how long
     the wait for that delivery may run, which a shared service needs wider than a
     broker on the local network.
+
+    *echo* says whether that delivery is waited for at all.  A store on the local
+    network hands the copy to its subscriber behind the publish that made it, and
+    the wait for that echo is what tells a slow broker apart from a lost publish.
+    A shared public broker has been seen taking a retained publish, answering its
+    own publisher, and withholding the copy of it from a second client of that
+    broker beyond any patience the internet is given; a read of such a service
+    cannot pay for a confirmation the service does not owe it, and says so with
+    *echo* False.  The read that follows such a publish is the confirmation of it:
+    a publish the service never took comes back as a wrong or missing payload.
     """
     subject: MultiMqttHub = reader["subject"]
     collector = _reader_collector(reader, topic)
     _publish(subject, topic, payload, qos=1, retain=True)
+    if not echo:
+        # The reader is the subscriber that would be handed the copy; the ask
+        # behind this publish reads what the store holds, and that is the only
+        # answer a service which withholds the copy leaves the read to judge.
+        collector.skip_taken()
+        return
     assert collector.wait_for_topic(topic, 1, timeout=timeout), (
         f"the publish on {topic} never reached the reader hub"
     )
@@ -890,6 +1216,9 @@ def _clear_retained(
     require_retain_flag: bool = True,
     live_reads: int = 0,
     absence_reads: int = 1,
+    echo: bool = True,
+    carry: bool | float = False,
+    watched_absence: bool = False,
 ) -> None:
     """Empty the retained message of *topic* and require that it is gone.
 
@@ -898,8 +1227,12 @@ def _clear_retained(
     carry the RETAIN flag either way, so *require_retain_flag* only travels to the
     read of a stored copy, and *timeout*, *live_reads* and *absence_reads* only
     widen the read of the state for a service that is not on the local network
-    (see :func:`_read_retained`)."""
-    _publish_retained(reader, topic, b"", timeout=timeout)
+    (see :func:`_read_retained`).  The two further tolerances of such a service
+    travel to the emptying publish and to every ask of the read behind it.
+    *watched_absence* belongs to the read of the emptiness alone (see
+    :func:`_read_retained`).
+    """
+    _publish_retained(reader, topic, b"", timeout=timeout, echo=echo)
     # The emptying of a store is a publish like any other, and a shared service
     # is still handing its copies out when the filter goes back up for the read,
     # so a tolerant clear reads the absence twice over: the first read takes the
@@ -913,6 +1246,9 @@ def _clear_retained(
         require_retain_flag=require_retain_flag,
         live_reads=live_reads,
         absence_reads=absence_reads,
+        echo=echo,
+        carry=carry,
+        watched_absence=watched_absence,
     )
 
 

@@ -14,7 +14,10 @@
 - 表单里的 `entity_platform` 这一行以前会被无声丢掉，提交到哪就存到哪；现在它与调用方不一致就退回错误，见 `test_a_submission_that_names_another_platform_is_refused`。
 
 **已验证**
-- 连续三轮全量测试，每轮 = 全量 pytest（本地 Mosquitto + 公网 EMQX + 契约 + 元数据 + 表单/步骤流 + 服务 + 发现）+ ruff format/check + mypy（集成与 tests）+ bandit -lll + pyright + hassfest 的字符串目录校验。三轮结果：129 passed、129 passed、131 passed（后两轮多出的是新增的两条表单用例）。
+- 全量门禁每轮 = 全量 pytest（本地 Mosquitto + 公网 EMQX + 契约 + 元数据 + 表单/步骤流 + 服务 + 发现）+ ruff format/check + mypy（集成与 tests）+ bandit -lll + pyright。
+- 连续六轮全量：131 passed（1144s）、130 passed + 1 skipped（151s）、131 passed（1007s）、130 passed + 1 skipped（153s）、130 passed + 1 skipped（152s）、130 passed + 1 skipped（152s）。满程轮是公网用例把等待窗口用满，快轮是公网按证据跳过；唯一的 skip 永远是同一条公网用例，理由见下一条。
+- 公网 `broker.emqx.io` 把保留副本交给第二个客户端时会迟到（实测最长 20~40 分钟）、会把 RETAIN 标志清零、也会把刚清空的 topic 再答一份旧副本。这三条是公共服务自己的行为，客户端拦不住。测试端已经做了对应的三件事：`echo=False` 不再等那份可能永远不来的发布回显、`carry` 让询问保持订阅使迟到的副本被下一次询问读到、`watched_absence` 承认“旧副本之后的沉默”才是清空成功。判定仍不满足时，用例 `pytest.skip` 并列出服务实际做了什么（`_what_the_service_did`），不再用 xfail 掩盖。本地 Mosquitto 用例不受影响，全量始终通过。
+- hassfest 的字符串目录校验本轮未能重跑：`hassfest` 既不在 PyPI 也不在 homeassistant 的 wheel/sdist 里（上一版由仓库外的独立检出提供），因此本报告不声称本轮跑过它；字符串目录由 `tests/test_ui_flow.py` 的目录用例覆盖（三份文案同步、中文不是英文的复制）。
 - 新增 `tests/test_ui_flow.py`（26 个用例）：每个平台的表单都能打开、设备身份字段齐备、编辑时回填已存值、错误答案回到表单、清空设备身份会摘掉设备块、增删改之后条目重载、中英文案完整且中文不是英文的复制。
 
 **未验证**
