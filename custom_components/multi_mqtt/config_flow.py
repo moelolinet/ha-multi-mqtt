@@ -2253,7 +2253,9 @@ async def _async_test_config(config: dict[str, Any]) -> None:
     """
     client = MqttClient(None, config, hub_id=str(config.get(CONF_CLIENT_ID, "")))
     loop = asyncio.get_running_loop()
-    await loop.run_in_executor(None, client._blocking_test_connection)  # noqa: SLF001 - paho runs here
+    # The method belongs to the class the flow imported, so a test that replaces
+    # that name replaces the probe of this flow as well.
+    await loop.run_in_executor(None, client.test_connection)
 
 
 def certificate_errors(

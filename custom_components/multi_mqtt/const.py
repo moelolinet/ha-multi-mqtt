@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "multi_mqtt"
-VERSION: Final = "0.1.3"
+VERSION: Final = "0.1.4"
 
 #: The entity platforms a hub config entry sets up.  ``device_automation`` and
 #: ``tag`` are not entity platforms and are wired up by the integration setup
@@ -153,9 +153,13 @@ DEFAULT_PORT: Final = 1883
 DEFAULT_TLS_PORT: Final = 8883
 DEFAULT_KEEPALIVE: Final = 60
 # Maximum time to wait for the broker's CONNACK.  The MQTT specification
-# requires the server to react "immediately" (MQTT-3.1.4-1); a slow broker
-# is treated as failing and the reconnect machinery takes over.
-DEFAULT_CONNECT_TIMEOUT: Final = 5.0
+# requires the server to react "immediately" (MQTT-3.1.4-1), yet a public
+# broker measured from a home connection needs one to three seconds for the
+# TLS handshake and the round trip of that answer (measured 1.0-2.5 s against
+# broker.emqx.io).  A deadline of five seconds therefore reported a broker
+# that worked as timed out; a broker slower than ten is treated as failing
+# and the reconnect machinery takes over.
+DEFAULT_CONNECT_TIMEOUT: Final = 10.0
 DEFAULT_QOS: Final = 0
 DEFAULT_RETAIN: Final = False
 DEFAULT_OPTIMISTIC: Final = False

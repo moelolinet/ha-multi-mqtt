@@ -22,6 +22,7 @@ import contextlib
 import datetime
 import logging
 import os
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -29,12 +30,15 @@ from concurrent.futures import TimeoutError as FuturesTimeout
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import INSTANCES
 
+from custom_components.multi_mqtt import client as client_module
+from custom_components.multi_mqtt import config_flow
 from custom_components.multi_mqtt.const import DATA_HUBS, DOMAIN
 from custom_components.multi_mqtt.hub import MultiMqttHub
 
@@ -747,6 +751,189 @@ async def test_connect_publish_subscribe_qos(
         _publish(hub, topic, f"hello-{qos}", qos=qos)
         assert collector.wait_for(1), f"no message with qos {qos}"
         assert collector.messages[0][1] == f"hello-{qos}".encode()
+
+
+def _probe_config(host: str, port: int, **extra: Any) -> dict[str, Any]:
+    """Return the connection data of a probe of the wizard.
+
+    向导第一步只带服务器相关的字段, 探测因此也不能需要更多: 这里刻意不写
+    ``client_id``, 让探测自己生成一个随机的客户端标识, 与向导里能填的内容一致。
+    """
+    config = {
+        "host": host,
+        "port": port,
+        "protocol": "3.1.1",
+        "transport": "tcp",
+        "keepalive": 60,
+    }
+    config.update(extra)
+    return config
+
+
+def _run_wizard_probe(
+    runner: HaThread, config: dict[str, Any]
+) -> tuple[dict[str, Any], Any]:
+    """Run the probe of a config flow and report the traffic of its link.
+
+    The probe blocks the loop it is asked on, so what it saw is collected by the
+    probe itself rather than by a watcher on that loop: the error it reported, the
+    packets it still had to write when it is over, and the commands of the packets
+    the broker sent on that link.  Those tell apart the three outcomes a probe of
+    the first step of the wizard can go through -- the broker answered, the broker
+    refused, or the broker never got the request at all.  The last one used to be
+    reported as a timeout, which is a report an operator can do nothing about.
+
+    The observation happens in a subclass of the client the flow uses.  Assigning
+    the name the flow imported works only while nobody else re-imports the module:
+    a hub of another case can hold the fake of the suite under that name, and an
+    import is exactly what the setup of a Home Assistant test does.  The subclass
+    is therefore handed to the flow through the class the flow already has.
+    """
+    captured: dict[str, Any] = {}
+    base = config_flow.MqttClient
+    commands: list[int] = []
+
+    def _watch(paho: Any) -> Any:
+        """Make *paho* report the commands of the packets it reads into *commands*.
+
+        paho dispatches a packet it has finished reading through
+        ``_packet_handle()``, and that is the one place where every answer of a
+        broker can be seen: the probe of a flow has no message handler of its own,
+        and ``on_publish`` of paho fires for a PUBLISH and nothing else.  The
+        commands are collected before paho clears its read state, straight into a
+        list of the case: the client of a link that timed out is gone by the time
+        the assertions run.
+        """
+        real = paho._packet_handle
+
+        def record() -> None:
+            state = paho._in_packet
+            if state["command"]:
+                commands.append(int(state["command"]) >> 4)
+            real()
+
+        paho._packet_handle = record
+        return paho
+
+    class _Probe(base):  # type: ignore[misc,valid-type]
+        """The client of the flow, asked to report its own link."""
+
+        def _create_paho_client(self) -> Any:
+            """Start the recording of the link before the probe reads a byte.
+
+            The callbacks of the probe are assigned by :class:`MqttClient` itself, so
+            the hook of the test belongs here, at the moment the client exists.
+            """
+            paho = _watch(super()._create_paho_client())
+            captured["paho"] = paho
+            return paho
+
+        def test_connection(self) -> None:
+            """Run the probe and keep what its link showed for the test.
+
+            The flow asks for the synchronous entry point (it has no hub to borrow a
+            thread from), so this is where the run of the probe ends: what the broker
+            sent is collected here, from a list the test owns and not from the client
+            that a link which timed out drops on its way out.
+            """
+            try:
+                super().test_connection()
+                captured["error"] = None
+            except client_module.MqttError as err:
+                captured["error"] = err
+            paho = captured.get("paho")
+            captured["queued"] = -1 if paho is None else len(paho._out_packet)
+            captured["seen"] = list(commands)
+
+    async def probe() -> None:
+        """Ask the flow itself, with the class of the client swapped.
+
+        The probe of a flow waits a quarter of a minute for a broker that is quiet,
+        which is right for an operator and long for a test; the deadline of a hub is
+        the knob the integration already offers, and the probe never waits less than
+        that, so a shortened one shortens the probe too.
+        """
+        previous = config_flow.MqttClient
+        config_flow.MqttClient = _Probe  # type: ignore[misc]
+        try:
+            with patch.object(client_module, "CONNECT_TIMEOUT", 6.0):
+                await config_flow._async_test_config(config)
+        except client_module.MqttError as err:
+            captured.setdefault("error", err)
+        finally:
+            config_flow.MqttClient = previous  # type: ignore[misc]
+
+    loop = runner.loop
+    assert loop is not None, "the runner of the cases is not started"
+    asyncio.run_coroutine_threadsafe(probe(), loop).result(timeout=120)
+    assert "queued" in captured, f"the probe of the wizard never ran: {captured}"
+    return captured, captured.get("paho")
+
+
+def test_the_wizard_probe_asks_the_broker_it_reaches(
+    ha_thread: HaThread, broker_local: dict[str, Any]
+) -> None:
+    """A broker that answers has to be asked: the CONNECT may not stay queued.
+
+    这就是用户报的 bug: 填 broker.emqx.io 之后向导报"连接 Broker 超时"。原因是向导
+    的一次性探测把 paho 的发送队列按住之后, 再没有替它把 CONNECT 写出去, 服务器根本
+    没收到请求, 探测只能等到超时。之前的用例全部走 ``FakeClient``, 这条代码路径一次
+    也没有被覆盖过。
+    """
+    captured, paho = _run_wizard_probe(
+        ha_thread, _probe_config(broker_local["host"], broker_local["plain_port"])
+    )
+    assert captured.get("error") is None, f"the probe failed: {captured.get('error')!r}"
+    assert paho is not None
+    assert captured["queued"] == 0, "the probe left its CONNECT in the queue of paho"
+    # CONNACK (2): the broker saw a request and answered it.
+    assert captured["seen"][:1] == [2], f"the broker answered {captured['seen']}"
+
+
+def test_the_wizard_probe_of_a_broker_that_stays_silent_times_out(
+    ha_thread: HaThread,
+) -> None:
+    """A listener that never answers still ends in a timeout, and not in silence.
+
+    一个只接受 TCP 连接却始终不回答的监听端口, 是"服务器在但没应答"的样子: 探测必须
+    确实把请求写出去之后才允许报超时, 否则一个从未写出的请求也能让用例"通过", 而这个
+    bug 就永远测不出来。
+    """
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    accepted: list[Any] = []
+    stopping = threading.Event()
+
+    def accept() -> None:
+        """Hold every connection the probe opens, without ever answering."""
+        listener.settimeout(0.1)
+        while not stopping.is_set():
+            try:
+                accepted.append(listener.accept()[0])
+            except (TimeoutError, OSError):
+                continue
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    try:
+        captured, paho = _run_wizard_probe(
+            ha_thread, _probe_config("127.0.0.1", listener.getsockname()[1])
+        )
+    finally:
+        stopping.set()
+        thread.join(timeout=5)
+        for conn in accepted:
+            conn.close()
+        listener.close()
+    assert accepted, "the probe never opened a socket"
+    error = captured.get("error")
+    assert isinstance(error, client_module.MqttTimeoutError), f"got {error!r}"
+    assert paho is not None
+    # The request left and nothing came back: that is the timeout of a broker that
+    # was asked, which is a different thing from a request that never left.
+    assert captured["queued"] == 0, "the probe never wrote its CONNECT at all"
+    assert not captured["seen"], "a listener that answers nothing was answered"
 
 
 async def test_wildcard_subscriptions(

@@ -140,7 +140,7 @@ class _SocketNamespace:
 # lives, which is too long: the callbacks of a client the hub has dropped must
 # stop reaching it the moment it is dropped.  A client therefore registers
 # here when it is created and unregisters when it is dropped.
-_HOLDERS: dict[int, tuple[Any, Any]] = {}
+_HOLDERS: dict[int, tuple[Any, Any, Any]] = {}
 
 PAHO_SOCKET_NAMESPACE: Any = _SocketNamespace()
 
@@ -175,11 +175,33 @@ CONNECT_TIMEOUT: float = float(
     os.environ.get("MULTI_MQTT_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT)
 )
 PUBLISH_TIMEOUT = 15.0
+#: How long the one-shot probe of a config flow waits for the CONNACK, whether
+#: or not ``MULTI_MQTT_CONNECT_TIMEOUT`` shortens the patience of a hub (see
+#: :meth:`MqttClient._blocking_test_connection`).
+#:
+#: 配置向导里的一次性探测比集线器多等一会儿：向导把“再快一秒就能连上”的服务器报成
+#: “连接超时”就再也走不下去，而集线器自己会重试，不必多等。实测公共服务器
+#: broker.emqx.io 的应答耗时为 1.0~2.5 秒，因此 5 秒会把可用的服务器判成超时。
+PROBE_CONNECT_TIMEOUT: float = 15.0
 ECHO_TIMEOUT = 5.0
 POLL_INTERVAL = 0.02
 #: How long :meth:`MqttClient._write_out` waits for paho to hand a queued
 #: packet to the socket before it drives the write itself.
 FLUSH_TIMEOUT = 1.0
+
+
+def _socket_headroom(connect_timeout: float) -> int:
+    """Return the seconds to add to a deadline for the socket of paho itself.
+
+    ``connect_timeout`` of paho bounds the opening of the socket, which happens
+    before the answer of the broker is waited for; the two add up to the time an
+    unreachable broker can hold a config flow.
+
+    paho 的 ``connect_timeout`` 只管建立 socket 的那段时间, 它发生在等待服务器的应
+    答之前, 两者相加才是一个连不上的服务器能占住向导的时间。这里取 5 秒或者整个等待
+    时间中较大的一个, 因为一个连不上的地址最坏会占满 socket 与应答两段等待。
+    """
+    return max(5, int(connect_timeout))
 
 
 class MqttError(Exception):
@@ -543,10 +565,22 @@ class MqttClient:
     async def async_test_connection(self) -> None:
         """Connect once, publish the birth message and disconnect again.
 
-        Used by the config flow.  Raises a subclass of
+        Used by a hub that is already set up: the probe blocks a thread, so it is
+        handed to the executor of Home Assistant.  Raises a subclass of
         :class:`MqttConnectionError` when the connection cannot be made.
         """
-        await self.hass.async_add_executor_job(self._blocking_test_connection)
+        await self.hass.async_add_executor_job(self.test_connection)
+
+    def test_connection(self) -> None:
+        """Run the one-shot probe of a broker on the thread of the caller.
+
+        The config flow has no hub and therefore no ``hass`` handle whose executor
+        it could borrow a thread from, so it asks for this entry point and blocks a
+        worker of its own with it.  Keeping the two entry points apart is also what
+        lets a test watch the run of a probe: the flow calls a method of the client
+        rather than a private one of its own choosing.
+        """
+        self._blocking_test_connection()
 
     def _blocking_test_connection(self) -> None:
         """Blocking one-shot connect for the config flow."""
@@ -570,15 +604,39 @@ class MqttClient:
             # socket that this thread is about to close.
             self._join_thread()
             self._hold_writes(client)
-            deadline = time.monotonic() + CONNECT_TIMEOUT
+            # 向导多等 PROBE_CONNECT_TIMEOUT：见该常量的说明。
+            answer_wait = max(CONNECT_TIMEOUT, PROBE_CONNECT_TIMEOUT)
+            deadline = time.monotonic() + answer_wait
             while time.monotonic() < deadline and not self._connack_flag:
-                # loop_start() of paho flushes the outbound queue on the thread
-                # that calls it; the queue is held here precisely so that the
-                # birth message cannot leave before the caller subscribed, so the
-                # answer of the broker has to be read by this thread alone.
-                self._drain(client)
-                time.sleep(POLL_INTERVAL)
+                # Read the answer of the broker and, in the same round, write what
+                # paho has queued for it.  The hold above keeps paho from flushing
+                # its queue on the thread that set it, and this probe has no network
+                # thread of paho at all yet: without the held write below the CONNECT
+                # would sit in the queue of paho, the broker would never see a
+                # request, and the probe would time out on a broker that is perfectly
+                # reachable (see :meth:`_await_connack`, which does the same for a
+                # real hub).
+                self._drain(client, verbose=False)
+                while self._write_held(client):
+                    pass
+                # Anything the broker sent with its answer is read before the round
+                # is over: a refusal is followed by the hang up of the link in the
+                # same flight of bytes.
+                self._drain(client, verbose=False)
+                if not self._connack_flag:
+                    time.sleep(POLL_INTERVAL)
             if not self._connack_flag:
+                # The socket is dropped below, and a broker that answered is
+                # charged for a connection that never happened: the answer of a
+                # request the probe never wrote is indistinguishable from the
+                # silence of a broker that cannot be reached, and the operator
+                # then sees "timeout" for a broker that works.
+                self._trace(
+                    "test connection: no CONNACK after %.0fs (queue=%s error=%s)",
+                    answer_wait,
+                    len(client._out_packet),  # noqa: SLF001 - paho internals
+                    self._connect_error,
+                )
                 raise MqttTimeoutError
             if self._connect_error is not None:
                 raise self._connect_error
@@ -590,6 +648,16 @@ class MqttClient:
                     qos=birth[2],
                     retain=birth[3],
                 )
+                # The queue of paho is held by this thread (see
+                # :meth:`_hold_writes`), so nothing of the birth message would
+                # leave on its own; the publish of a probe that merely asks a
+                # broker whether it answers has to go out here, because the
+                # socket is closed at the end of this method.  The broker has no
+                # answer to a QoS 0 publish, so the queue has to be emptied by
+                # this thread alone.
+                with contextlib.suppress(Exception):
+                    while self._write_held(client):
+                        pass
                 with contextlib.suppress(Exception):
                     info.wait_for_publish(2.0)
         except ssl.SSLError as err:
@@ -599,8 +667,17 @@ class MqttClient:
                 raise MqttTLSLError(str(err)) from err
             raise MqttConnectionRefusedError(str(err)) from err
         finally:
+            # 收尾时先等自己的线程把断开消息写出去, 再停止 paho。
+            #
+            # ``disconnect()`` of paho only queues the DISCONNECT, and closing the
+            # socket before that queue has left throws away the courtesy a broker is
+            # owed: it is left counting a client that is already gone until its
+            # keepalive expires.  This thread holds the queue of paho and is the only
+            # writer this probe has, so the flush belongs here -- the same omission
+            # that left a CONNECT unwritten leaves a DISCONNECT unwritten.
             with contextlib.suppress(Exception):
                 client.disconnect()
+            self._release_probe(client)
             with contextlib.suppress(Exception):
                 client.loop_stop()
             self._close_certs()
@@ -753,7 +830,7 @@ class MqttClient:
             # hand the socket over before the thread of paho reads it, and while
             # an attempt waits for its answer that hand-over has not happened, so
             # this thread is the only reader there is.
-            self._drain(client)
+            self._drain(client, verbose=False)
             while self._write_held(client):
                 pass
             if not self._connack_flag:
@@ -762,7 +839,7 @@ class MqttClient:
             # is over: a refusal of a CONNECT is followed by the hang up of the
             # link in the same flight, and a hang up that is noticed before the
             # answer has been read leaves that answer behind in the socket.
-            self._drain(client)
+            self._drain(client, verbose=False)
         self._trace(
             "attempt: no CONNACK after %.0fs (flag=%s error=%s connected=%s "
             "stopped=%s thread=%s sock=%s)",
@@ -812,7 +889,7 @@ class MqttClient:
         except OSError:
             pass
 
-    def _drain(self, client: mqtt.Client) -> bool:
+    def _drain(self, client: mqtt.Client, *, verbose: bool = True) -> bool:
         """Read whatever the broker already sent, from this thread.
 
         Returns True when a packet was consumed.  paho only reads the socket
@@ -830,20 +907,28 @@ class MqttClient:
         finished before the round is reported as empty -- a broker that refuses a
         CONNECT sends its answer and hangs up in the same flight, and a half
         packet whose rest is never going to arrive is exactly the end of the link.
+
+        *verbose* names the round in the deep probe of ``MULTI_MQTT_PROBE``.  A
+        caller that only watches the answer of one broker records a round every
+        :data:`POLL_INTERVAL` for as long as it waits, which is a thousand lines
+        about a socket that stayed quiet; the wait for a CONNACK therefore keeps
+        its own end-of-attempt trace instead of one line per round.
         """
         sock = client.socket
         if sock is None:
-            self._probe("drain: no socket")
+            if verbose:
+                self._probe("drain: no socket")
             return False
         state = getattr(client, "_in_packet", None)  # paho read state
         partial = bool(state is not None and state["command"])
         readable = partial or _socket_has_data(client)
-        self._probe(
-            "drain: readable=%s partial=%s queued=%s",
-            readable,
-            partial,
-            len(client._out_packet),
-        )
+        if verbose:
+            self._probe(
+                "drain: readable=%s partial=%s queued=%s",
+                readable,
+                partial,
+                len(client._out_packet),
+            )
         if not readable:
             # Nothing more can be read: either the attempt is still waiting for
             # an answer (the common case, the caller keeps polling) or the peer
@@ -1050,7 +1135,6 @@ class MqttClient:
                 closed = not _socket_has_data(client) and not self._connected
         with contextlib.suppress(Exception):
             client.disconnect()
-        self._probe("read pending: before=%s after=%s closed=%s", before, after, closed)
         return closed
 
     def _write_out(self, client: mqtt.Client, timeout: float = FLUSH_TIMEOUT) -> bool:
@@ -1102,6 +1186,33 @@ class MqttClient:
             client.loop_stop()
         self._join_thread()
 
+    def _release_probe(self, client: mqtt.Client) -> None:
+        """End the link of a finished probe and forget it.
+
+        ``disconnect()`` of paho only queues the packet, and a socket that is closed
+        while its queue still holds one is a link the broker has to age out instead
+        of seeing it end.  The queue of paho is held by this thread (see
+        :meth:`_hold_writes`) and this thread is the only writer a probe ever had,
+        so the queue has to be written here, before the loop of paho stops and takes
+        the socket with it -- the same omission that left the CONNECT of a probe
+        unwritten leaves a DISCONNECT unwritten.
+
+        The registration of the callbacks goes with the link: what the probe returns
+        to is a hub that has stopped using that socket, and a CONNACK the broker
+        sends while the socket goes away has nothing left to report to.
+        """
+        with contextlib.suppress(Exception):
+            while self._write_held(client):
+                pass
+        with contextlib.suppress(Exception):
+            client.loop_stop()
+        self._unregister(client)
+
+    def _unregister(self, client: mqtt.Client) -> None:
+        """Stop every callback of *client* from reaching this hub."""
+        _HOLDERS.pop(id(client), None)
+        client.user_data_set(None)
+
     def _drop_paho(self, client: mqtt.Client) -> None:
         """Stop a paho client and forget every trace of its bookkeeping."""
         # The client is gone from here on, and a hook of it may still be called
@@ -1141,8 +1252,7 @@ class MqttClient:
         self._join_thread()
         # Nothing of this client may report to the hub any more, not even a
         # CONNACK that the broker sends while the socket goes away.
-        _HOLDERS.pop(id(client), None)
-        client.user_data_set(None)
+        self._unregister(client)
         self._close_certs()
         self._connected = False
         self._connected_event.clear()
@@ -2264,7 +2374,12 @@ class MqttClient:
         # (an unknown packet, a message that is too large) says nothing at all.
         client.logger = logging.getLogger(f"{self.logger.name}.paho")
         client.user_data_set(self)
-        _HOLDERS[id(client)] = (self, client)
+        # The entry is keyed by ``id(client)``, which is only unique while the client
+        # lives.  Without the third item -- a reference to the client itself -- the
+        # entry of a finished probe could outlive its client and be found again by a
+        # later client that happened to be allocated at the same address, and the
+        # callbacks of the older hub would answer for the newer one.
+        _HOLDERS[id(client)] = (self, client, client)
         client.on_connect = self._handle(_on_connect)
         client.on_connect_fail = self._handle(_on_connect_fail)
         client.on_disconnect = self._handle(_on_disconnect)
@@ -2312,7 +2427,9 @@ class MqttClient:
             client.username_pw_set(username, password)
 
         keepalive = int(self._config.get(CONF_KEEPALIVE, DEFAULT_KEEPALIVE))
-        client.connect_timeout = int(CONNECT_TIMEOUT)
+        client.connect_timeout = int(CONNECT_TIMEOUT) + _socket_headroom(
+            CONNECT_TIMEOUT
+        )
         client.keepalive = keepalive  # documented paho property
 
         will = self._will_config()

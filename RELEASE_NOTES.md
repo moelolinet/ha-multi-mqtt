@@ -1,3 +1,24 @@
+## v0.1.4
+
+修掉向导第一步的「连接 Broker 超时」：填 `broker.emqx.io` 这类公网服务器也能下一步了。
+
+**根因**
+- 向导的一次性探测在 paho 2.x 上把发送队列「按住」之后，只读不写：`connect()` 只是把 CONNECT 排进队列，探测循环却只调用读取，队列里那条 CONNECT 再也没被写出去。服务器没收到任何请求，自然没有 CONNACK，探测只能等到超时，界面上就是「连接 Broker 超时」并且无法继续。（集线器自己的连接路径没这个毛病，它一边读一边把被按住的队列写出去，所以中枢能正常上线，只有向导被卡住。）
+- 之前所有用例都走 `FakeClient`，这条探测路径零覆盖，所以本地测试全绿也照样带着这个 bug 发布。
+
+**改了什么**
+- 探测循环每轮在读取之后把被按住的队列写出去，和 `_await_connack()`（集线器用的那条路径）一致；收尾时同样先冲刷 DISCONNECT 再关闭 socket，不再让 broker 干等 keepalive 才回收这条连接。
+- 向导探测的等待时间单独放宽到 15 秒（`PROBE_CONNECT_TIMEOUT`），中枢默认超时从 5 秒提到 10 秒：实测公网 broker 的应答耗时 1.0~2.5 秒，5 秒会把能用的服务器判成超时。
+- paho 的 `connect_timeout` 加上同样的余量，避免 socket 建立与等待应答两段互相挤占。
+- 回调登记表 `_HOLDERS` 额外持有 client 自身的强引用：以 `id(client)` 为键的表在旧 client 被回收、新 client 复用同一地址时会串门，强引用让这种碰撞不可能发生。
+- 新增两个真跑一次向导探测的回归用例（`tests/test_broker_local.py`）：一个对着本地 Mosquitto 断言「CONNECT 确实写出去了、CONNACK 收到了、队列空了」；一个对着只接受连接、始终不回答的监听端口断言「确实报了超时，且是在请求已写出之后」。第二条就是防止这个 bug 再被「看起来通过」的测试放过去。
+- 探测的每轮日志收进 `MULTI_MQTT_PROBE` 的深度跟踪里（`_drain(..., verbose=False)`），不再为一条沉默的 socket 刷上千行。
+
+**已验证**
+- 连续三轮全量：132 passed + 1 skipped（1216s）、132 passed + 1 skipped（167s）、132 passed + 1 skipped（168s）。唯一的 skip 仍是那条公网保留消息用例（公网 broker 自己会把 RETAIN 标志清零），与本次改动无关。
+- 门禁：`ruff format --check`、`ruff check tests` 全绿；`ruff check .` 维持既有的 35 条（SLF001/PLW0603/T201/S112，未新增）；`mypy`、`pyright`、`bandit -lll` 均为 0 问题。
+- 直接调用出厂的探测入口逐台实测：`broker.emqx.io:1883`、`broker.emqx.io:8883`(TLS)、`broker.hivemq.com:1883`、`test.mosquitto.org:1883` 全部通过（0.6~2.6 秒）；已关闭的端口报「连接被拒绝」（约 2 秒），接受连接却不回答的端口报「超时」（15 秒）。
+
 ## v0.1.3
 
 补上上一版欠的那半件事：中枢之下现在可以用图形界面添加设备/实体了。
