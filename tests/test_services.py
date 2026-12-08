@@ -898,11 +898,11 @@ async def test_user_flow_creates_a_hub(
     fake_client_cls: type[FakeClient],
     enable_custom_integrations: None,
 ) -> None:
-    """The three forms of the UI flow store one data/options split.
+    """The forms of the UI flow store one data/options split.
 
-    The credentials sit on the first form, the way the broker form of the
-    official integration carries them, so the wizard asks for the address and
-    what it takes to log in in one go and only then moves on.
+    中文：凭据和代理地址一起在第一张表上问（官方那张「设置代理」就是这么排的）。勾上
+    「高级选项」之后，向导会把客户端标识符、保持活动、协议与传输那几行再摆一屏让用户
+    核对，然后才是证书与最后一屏；不勾的人一路只有官方那两屏加最后一屏。
     """
     with patch(
         "custom_components.multi_mqtt.config_flow._async_test_config",
@@ -937,6 +937,21 @@ async def test_user_flow_creates_a_hub(
             result["flow_id"], {"tls_insecure": True}
         )
         assert result["type"] == "form"
+        assert result["step_id"] == "broker_options"
+        # 中文：勾选了「高级选项」，所以这一屏把用户填过的客户端标识符原样摆回来核对。
+        assert result["data_schema"].schema["client_id"] is not None
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "client_id": "ha-created",
+                "keepalive": 60,
+                "protocol": "3.1.1",
+                "transport": "tcp",
+                "ws_path": "/",
+                "ws_headers": "{}",
+            },
+        )
+        assert result["type"] == "form"
         assert result["step_id"] == "advanced"
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
@@ -958,7 +973,11 @@ async def test_user_flow_aborts_on_a_duplicate_hub(
     fake_client_cls: type[FakeClient],
     enable_custom_integrations: None,
 ) -> None:
-    """The same host, port and client id cannot be added twice."""
+    """The same host, port and client id cannot be added twice.
+
+    中文：这一条走的是「勾了高级选项、并且填了客户端标识符」那条路：填过的那一组行会被
+    再摆一屏给用户核对（见 ``broker_options``），走完才走到查重那一步。
+    """
     await async_make_hub(hass)
     with patch(
         "custom_components.multi_mqtt.config_flow._async_test_config",
@@ -975,12 +994,25 @@ async def test_user_flow_aborts_on_a_duplicate_hub(
                 "transport": "tcp",
                 "protocol": "3.1.1",
                 "client_id": HUB_DATA["client_id"],
+                # 中文：勾了「高级选项」，填过的那一组行才会被再摆一屏核对。
+                "advanced_options": True,
             },
         )
         assert result["type"] == "form"
         assert result["step_id"] == "tls"
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], {"tls_insecure": False}
+        )
+        assert result["type"] == "form"
+        assert result["step_id"] == "broker_options"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "client_id": HUB_DATA["client_id"],
+                "keepalive": 60,
+                "protocol": "3.1.1",
+                "transport": "tcp",
+            },
         )
         assert result["type"] == "form"
         assert result["step_id"] == "advanced"
@@ -990,6 +1022,116 @@ async def test_user_flow_aborts_on_a_duplicate_hub(
     assert result["type"] == "abort"
     assert result["reason"] == "already_configured"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+async def test_the_wizard_skips_the_look_over_screen_without_advanced_options(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """一个新手只走官方那几屏：代理、证书、出生/遗嘱。
+
+    中文：没勾「高级选项」也没动过那六行的人不会撞上核对屏；填过的值由第一屏收下，
+    证书那一屏上的代理地址与凭据只是回填的行，不会把草稿清空。
+    """
+    with patch(
+        "custom_components.multi_mqtt.config_flow._async_test_config",
+        new=AsyncMock(),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "host": "skip.example.com",
+                "port": 1883,
+                "username": "user",
+                "password": "secret",
+                "client_id": "skip-me",
+            },
+        )
+        assert result["step_id"] == "tls"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"set_ca_cert": "off", "host": "changed.example.com"}
+        )
+        assert result["step_id"] == "advanced"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"birth_disable": True, "will_disable": True}
+        )
+    assert result["type"] == "create_entry"
+    entry = result["result"]
+    # 中文：证书那一屏上带的地址只是回填：本屏没答它，草稿里那一条才算数。
+    assert entry.data["host"] == "skip.example.com"
+    assert entry.data["client_id"] == "skip-me"
+    assert entry.data["password"] == "secret"
+
+
+async def test_the_wizard_represents_the_advanced_rows_for_a_look_over(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+) -> None:
+    """勾了「高级选项」的人会看到那一组行，答的东西照答的存。
+
+    中文：核对屏只改自己那六行：一份这样的提交不许把代理地址清掉。传输从 WebSocket 改成
+    TCP 之后，那两行用不上了：表单里就算还带着旧的路径与标头，草稿里也不再留它们，条目
+    自然干净（客户端标识符是这一屏新答的一行，它才进条目）。
+    """
+    with patch(
+        "custom_components.multi_mqtt.config_flow._async_test_config",
+        new=AsyncMock(),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": "user"}
+        )
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "host": "look.example.com",
+                "port": 1883,
+                "advanced_options": True,
+                "transport": "websockets",
+                "ws_path": "/ws",
+                "ws_headers": '{"a":"b"}',
+                "keepalive": 45,
+            },
+        )
+        assert result["step_id"] == "tls"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        assert result["step_id"] == "broker_options"
+        shown = {str(name) for name in result["data_schema"].schema}
+        assert {
+            "client_id",
+            "keepalive",
+            "protocol",
+            "transport",
+            "ws_path",
+            "ws_headers",
+        } <= shown
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {
+                "client_id": "look-1",
+                "keepalive": 30,
+                "protocol": "3.1.1",
+                "transport": "tcp",
+                "ws_path": "/",
+                "ws_headers": "{}",
+            },
+        )
+        assert result["step_id"] == "advanced"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"birth_disable": True, "will_disable": True}
+        )
+    assert result["type"] == "create_entry"
+    entry = result["result"]
+    # 中文：保持活动与 WebSocket 那两行属于「不动地址也能改」的那一半（options）。
+    assert entry.options["keepalive"] == 30
+    assert entry.data["transport"] == "tcp"
+    assert entry.data["client_id"] == "look-1"
+    # 中文：答了 tcp，那两行不再留在条目里，连带的默认值也就不必写出来。
+    assert "ws_path" not in entry.options
+    assert "ws_headers" not in entry.options
+    assert entry.data["host"] == "look.example.com"
 
 
 async def test_user_flow_reports_a_connection_error(

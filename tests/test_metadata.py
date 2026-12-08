@@ -18,6 +18,7 @@ import asyncio
 import builtins
 import importlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -425,6 +426,108 @@ def test_a_websocket_hub_still_builds_a_client() -> None:
     assert client._websocket_path == "/mqtt"
     # paho refuses a list of pairs; the normaliser hands it a mapping.
     assert client._websocket_extra_headers == {"authorization": "Bearer token"}
+
+
+def test_the_tls_three_modes_reach_paho() -> None:
+    """``ca_cert`` 的三种答法各自配出一份正确的 SSL 上下文。
+
+    中文：界面上那一项叫「关闭 / 自动 / 自定义」，存进条目分别是留空、``auto`` 与一段
+    PEM。这里不连 broker，只看交给 paho 的那一份上下文：验证与否、根证书来自哪里、私钥
+    口令有没有真的被用上——这三件事一旦做错，界面上只会显示一句含糊的「证书有问题」。
+    """
+    import datetime
+    import ssl
+    import tempfile
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "mm-test")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC))
+        .not_valid_after(datetime.datetime(2099, 1, 1, tzinfo=datetime.UTC))
+        .sign(key, hashes.SHA256())
+    )
+    directory = tempfile.mkdtemp(prefix="mm_tls_")
+    cert_file = os.path.join(directory, "client.crt")
+    with open(cert_file, "wb") as handle:
+        handle.write(cert.public_bytes(serialization.Encoding.PEM))
+    encrypted = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(b"secret"),
+    )
+    key_file = os.path.join(directory, "client.key")
+    with open(key_file, "wb") as handle:
+        handle.write(encrypted)
+
+    def _context(**extra: Any) -> ssl.SSLContext:
+        config = {"host": "h", "port": 8883, "client_id": "mm-tls"}
+        config.update(extra)
+        client = client_module.MqttClient(None, config, hub_id="hub")
+        paho = client._create_paho_client()
+        return paho._ssl_context
+
+    # 中文：留空（「关闭」）不配 TLS：paho 手里那份上下文还是它自己建的那一个。
+    plain = client_module.MqttClient(None, {"host": "h"}, hub_id="h")
+    assert plain._create_paho_client()._ssl_context is None
+
+    # 中文：「自动」用系统根证书，并且一定要验证。
+    auto = _context(ca_cert="auto")
+    assert auto.verify_mode is ssl.CERT_REQUIRED
+    assert auto.check_hostname is True
+
+    # 中文：自定义 CA 只认那一份文件，验证照旧开着。
+    ca_pem = cert.public_bytes(serialization.Encoding.PEM).decode()
+    custom = _context(ca_cert=ca_pem)
+    assert custom.verify_mode is ssl.CERT_REQUIRED
+    assert custom.check_hostname is True
+
+    # 中文：一份能用的客户端证书与私钥。这里都用同一把刚生成的钥匙：OpenSSL 会核对证书
+    # 与私钥是否配对，加载成功本身就说明口令递对了。
+    plain_key_file = os.path.join(directory, "plain.key")
+    with open(plain_key_file, "wb") as handle:
+        handle.write(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.TraditionalOpenSSL,
+                serialization.NoEncryption(),
+            )
+        )
+    usable = _context(client_cert=ca_pem, client_key=plain_key_file)
+    assert usable.verify_mode is ssl.CERT_NONE
+
+    # 中文：口令不对时不能悄悄连不上——当场报成「证书那一屏的问题」，而不是让 paho 带着
+    # 一句 openssl 的英文片段往上跑（口令不出现在消息里）。
+    wrong = client_module.MqttClient(
+        None,
+        {
+            "host": "h",
+            "port": 8883,
+            "client_id": "mm-tls",
+            "client_cert": ca_pem,
+            "client_key": key_file,
+            "client_key_password": "wrong",
+        },
+        hub_id="hub",
+    )
+    with pytest.raises(client_module.MqttTLSLError) as refused:
+        wrong._create_paho_client()
+    assert "secret" not in str(refused.value)
+    assert "wrong" not in str(refused.value)
+
+    # 中文：勾了「忽略代理证书验证」才真的什么都不验。
+    loose = _context(ca_cert=ca_pem, tls_insecure=True)
+    assert loose.verify_mode is ssl.CERT_NONE
+    assert loose.check_hostname is False
 
 
 @pytest.mark.parametrize(

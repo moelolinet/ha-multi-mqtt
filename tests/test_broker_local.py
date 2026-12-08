@@ -1543,6 +1543,44 @@ async def test_tls_connection(
     assert _wait_connected(hub)
 
 
+async def test_auto_ca_rejects_an_unknown_chain(
+    ha_thread: HaThread, broker_local: dict[str, Any]
+) -> None:
+    """选「自动」时未受信的自签证书必须被拒绝，不像「关闭」那样什么都收。
+
+    中文：界面上那一项叫「自动」，存进条目就是 ``ca_cert: auto``：用系统自带的根证书验证。
+    本地监听用的是自签证书，系统根证书里没有那一份，所以这一次连接必须失败在握手，而不是
+    悄悄连上——否则「自动」和「关闭」就没区别了。走的是向导那一次性的探测入口，和界面上
+    「下一步」背后跑的是同一条路。
+    """
+    if not broker_local.get("tls_port"):
+        pytest.skip("no TLS material available")
+
+    async def _try() -> str:
+        """Probe the TLS listener with ``ca_cert: auto`` and name the outcome."""
+        from custom_components.multi_mqtt import config_flow as flow
+        from custom_components.multi_mqtt.client import MqttTLSLError
+
+        try:
+            # 中文：直接用向导那一个探测入口：它自己会去执行器里跑阻塞的握手。
+            await flow._async_test_config(
+                _probe_config(
+                    broker_local["host"], broker_local["tls_port"], ca_cert="auto"
+                )
+            )
+        except MqttTLSLError as err:
+            return f"tls:{err}"
+        return "connected"
+
+    loop = ha_thread.loop
+    assert loop is not None
+    outcome = asyncio.run_coroutine_threadsafe(_try(), loop).result(
+        timeout=_CALL_TIMEOUT
+    )
+    # 中文：失败必须报在握手上，而不是别的错误，也不是连上了。
+    assert outcome.startswith("tls:"), outcome
+
+
 async def test_tls_insecure_and_auto_ca(
     ha_thread: HaThread, broker_local: dict[str, Any]
 ) -> None:

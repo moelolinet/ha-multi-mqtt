@@ -17,55 +17,93 @@
       "tls_error": "TLS 握手失败，请检查证书与 TLS 设置。",
       "unknown": "Broker 以未知原因拒绝了连接。",
       "disconnect": "与 Broker 的连接意外断开。",
-      "required_field": "请填写 Broker 的地址，再让中枢尝试连接。"
+      "required_field": "请填写 Broker 的地址，再让中枢尝试连接。",
+      "missing_ca_certificate": "请上传自定义 CA 证书或填写它的文件路径，或者换一种验证方式。",
+      "missing_client_certificate": "请上传客户端证书与对应的私钥，或填写它们的文件路径。",
+      "unreadable_certificate_file": "读不出这个证书文件。请检查路径与文件权限。",
+      "bad_ws_headers": "WebSocket 标头必须是「标头名 → 值」的 JSON 对象。"
     },
     "step": {
       "broker": {
-        "title": "连接 MQTT Broker",
-        "description": "一个中枢只连接一个 Broker，各中枢之间完全独立。",
+        "title": "MQTT",
+        "description": "请输入您的 MQTT 代理的连接信息。本集成的一个中枢对应一台 MQTT 服务器。",
         "data": {
           "name": "中枢名称",
-          "host": "主机",
+          "host": "代理",
           "port": "端口",
-          "transport": "传输方式",
-          "protocol": "MQTT 协议版本",
-          "ws_path": "WebSocket 路径",
-          "ws_headers": "WebSocket 请求头（JSON 对象）",
           "username": "用户名",
           "password": "密码",
-          "client_id": "客户端 ID（留空则随机生成）",
-          "advanced_options": "高级选项"
+          "advanced_options": "高级选项",
+          "protocol": "MQTT 协议",
+          "client_id": "客户端标识符（留空为随机生成）",
+          "keepalive": "发送保持活动消息之间的时间",
+          "transport": "MQTT 传输",
+          "ws_path": "WebSocket 路径",
+          "ws_headers": "WebSocket 标头（JSON 格式）"
         },
         "data_description": {
-          "name": "本中枢的显示名称，会用作设备名与实体名前缀。",
-          "host": "MQTT Broker 的主机名或 IP 地址，例如 broker.example.com。",
-          "port": "明文 TCP 用 1883，TLS 用 8883，WebSocket 用 8083/8084。",
-          "transport": "WebSocket 表示通过 ws:// 或 wss:// 承载 MQTT 二进制协议。",
-          "protocol": "可选 3.1、3.1.1 或 5。",
-          "ws_path": "MQTT 端点的路径，例如 /mqtt；仅在使用 WebSocket 传输时生效。",
-          "ws_headers": "WebSocket 握手中额外携带的 HTTP 请求头，写成 JSON 对象。",
-          "username": "登录 MQTT Broker 使用的用户名。",
-          "password": "登录 MQTT Broker 使用的密码。",
-          "client_id": "发送给 Broker 的客户端标识，留空则自动生成。多个中枢共用一台 Broker 时，它们必须各不相同。",
-          "advanced_options": "打开后本页会显示其余的连接设置：传输方式、协议版本、TLS 证书与客户端 ID。"
+          "name": "本中枢的名称。一个中枢只连接一台 MQTT 代理。",
+          "host": "MQTT 代理的主机名或 IP 地址。",
+          "port": "MQTT 代理侦听的端口。例如：1883 。",
+          "username": "登录您的 MQTT 代理的用户名。",
+          "password": "登录您的 MQTT 代理的密码。",
+          "advanced_options": "启用并选择“下一步”可设置本中枢的协议版本、客户端标识符、保持活动间隔与传输方式。",
+          "protocol": "所使用的 MQTT 协议版本。注意：如果您的代理支持版本 5，本中枢会静默改用版本 5。",
+          "client_id": "用于将本中枢标识为 MQTT 客户端的唯一 ID。建议将此选项留空。",
+          "keepalive": "建议该值小于 90 秒。默认为 60 秒。",
+          "transport": "用于连接您的 MQTT 代理的传输。",
+          "ws_path": "用于连接到您的 MQTT 代理的 WebSocket 路径。",
+          "ws_headers": "穿过到您的 MQTT 代理的基于 WebSocket 连接的 WebSocket 标头。"
         }
       },
       "tls": {
-        "title": "TLS",
-        "description": "直接粘贴 PEM 证书内容；留空则使用操作系统信任库（在配置了 CA 或使用 TLS 端口时）。",
+        "title": "代理证书",
+        "description": "请选择如何验证您的 MQTT 代理的证书。上传文件与填写路径都可以生效；清空一行就是不再使用它。",
         "data": {
-          "ca_cert": "CA 证书（PEM）",
-          "client_cert": "客户端证书（PEM）",
-          "client_key": "客户端私钥（PEM）",
-          "tls_insecure": "跳过证书校验",
+          "set_ca_cert": "代理证书验证",
+          "certificate": "自定义 CA 证书",
+          "ca_cert_path": "自定义 CA 证书文件路径",
+          "set_client_cert": "使用客户端证书",
+          "client_cert": "上传客户端证书文件",
+          "client_cert_path": "客户端证书文件路径",
+          "client_key": "上传私钥文件",
+          "client_key_path": "私钥文件路径",
+          "client_key_password": "密码",
+          "tls_insecure": "忽略代理证书验证",
           "tls_version": "TLS 版本"
         },
         "data_description": {
-          "ca_cert": "用于校验 Broker 的根证书，留空表示使用系统信任库。",
-          "client_cert": "双向 TLS 认证使用的证书，需与下方私钥一起提供。",
-          "client_key": "上方客户端证书对应的私钥。",
-          "tls_insecure": "不校验 Broker 证书。自签证书时方便，但安全性较弱。",
-          "tls_version": "自动表示协商 Home Assistant 支持的最高版本。"
+          "set_ca_cert": "当已经选择“自定义”时，表示已配置一个自定义 CA 验证证书。选择“自动”进行自动 CA 验证，或上传自定义 CA 证书、或填写它的文件路径，以便允许验证您的 MQTT 代理的证书。",
+          "certificate": "用于验证您的 MQTT 代理证书的自定义 CA 证书文件。改用文件路径时请留空。",
+          "ca_cert_path": "PEM 编码的自定义 CA 证书文件路径，例如 /ssl/mqtt/ca.crt。上传自定义 CA 证书或使用自动代理验证时请留空。",
+          "set_client_cert": "勾选后即启用客户端证书认证。请上传客户端证书与私钥，或填写它们的文件路径。",
+          "client_cert": "用于针对您的 MQTT 代理进行身份验证的客户端证书。",
+          "client_cert_path": "PEM 编码的客户端证书文件路径，例如 /ssl/mqtt/client.crt。上传客户端证书时请留空。",
+          "client_key": "属于您的客户端证书的私钥文件。",
+          "client_key_path": "属于您的客户端证书的 PEM 编码私钥文件路径，例如 /ssl/mqtt/client.key。上传私钥文件时请留空。",
+          "client_key_password": "私钥文件的口令（若已设置）。",
+          "tls_insecure": "选择忽略您的 MQTT 代理的证书验证。",
+          "tls_version": "本中枢可以使用的最低 TLS 版本。“自动”表示协商双方支持的最高版本。"
+        }
+      },
+      "broker_options": {
+        "title": "代理高级选项",
+        "description": "官方「设置代理」那一屏藏在“高级选项”后面的那几行，在这里集中成一屏方便逐项核对。",
+        "data": {
+          "client_id": "客户端标识符（留空为随机生成）",
+          "keepalive": "发送保持活动消息之间的时间",
+          "protocol": "MQTT 协议",
+          "transport": "MQTT 传输",
+          "ws_path": "WebSocket 路径",
+          "ws_headers": "WebSocket 标头（JSON 格式）"
+        },
+        "data_description": {
+          "client_id": "用于将本中枢标识为 MQTT 客户端的唯一 ID。建议将此选项留空。",
+          "keepalive": "建议该值小于 90 秒。默认为 60 秒。",
+          "protocol": "所使用的 MQTT 协议版本。注意：如果您的代理支持版本 5，本中枢会静默改用版本 5。",
+          "transport": "用于连接您的 MQTT 代理的传输。",
+          "ws_path": "用于连接到您的 MQTT 代理的 WebSocket 路径。",
+          "ws_headers": "穿过到您的 MQTT 代理的基于 WebSocket 连接的 WebSocket 标头。"
         }
       },
       "advanced": {
@@ -81,7 +119,6 @@
           "discovery": "启用 MQTT 发现",
           "discovery_prefix": "发现前缀",
           "entity_namespace": "实体命名空间",
-          "keepalive": "心跳间隔（秒）",
           "reconnect_backoff_min": "重连最小间隔（秒）",
           "reconnect_backoff_max": "重连最大间隔（秒）",
           "birth_qos": "Birth 服务质量",
@@ -100,7 +137,6 @@
           "discovery": "自动发现其他设备发布在发现前缀下的实体。",
           "discovery_prefix": "发现主题的第一个路径段，默认 homeassistant。",
           "entity_namespace": "追加到本中枢所有实体上的前缀，留空时使用中枢名称。",
-          "keepalive": "MQTT PINGREQ 心跳间隔秒数，默认 60。",
           "reconnect_backoff_min": "断线后的首次重连延迟，每次失败后翻倍。",
           "reconnect_backoff_max": "指数退避重连延迟的上限。",
           "birth_qos": "Birth 消息的服务质量（QoS）。",
@@ -118,26 +154,36 @@
           "password": "密码"
         },
         "data_description": {
-          "username": "Broker 认证用户名。",
-          "password": "Broker 认证密码。"
+          "username": "登录您的 MQTT 代理的用户名。",
+          "password": "登录您的 MQTT 代理的密码。"
         }
       },
       "reconfigure": {
-        "title": "重新配置中枢",
+        "title": "MQTT",
         "description": "修改该中枢的 Broker 接入参数，已发现的实体将保留。",
         "data": {
-          "host": "主机",
+          "host": "代理",
           "port": "端口",
-          "transport": "传输方式",
-          "protocol": "协议版本",
-          "client_id": "Client ID"
+          "transport": "MQTT 传输",
+          "protocol": "MQTT 协议",
+          "client_id": "客户端标识符（留空为随机生成）",
+          "username": "用户名",
+          "password": "密码",
+          "name": "中枢名称",
+          "advanced_options": "高级选项",
+          "keepalive": "发送保持活动消息之间的时间"
         },
         "data_description": {
-          "host": "MQTT Broker 的主机名或 IP。",
-          "port": "Broker 的 TCP 端口。",
-          "transport": "tcp 或 websockets。",
-          "protocol": "3.1、3.1.1 或 5。",
-          "client_id": "发送给 Broker 的客户端标识，留空则自动生成。多个中枢共用一台 Broker 时，它们必须各不相同。"
+          "host": "MQTT 代理的主机名或 IP 地址。",
+          "port": "MQTT 代理侦听的端口。例如：1883 。",
+          "transport": "用于连接您的 MQTT 代理的传输。",
+          "protocol": "所使用的 MQTT 协议版本。注意：如果您的代理支持版本 5，本中枢会静默改用版本 5。",
+          "client_id": "用于将本中枢标识为 MQTT 客户端的唯一 ID。建议将此选项留空。",
+          "username": "登录您的 MQTT 代理的用户名。",
+          "password": "登录您的 MQTT 代理的密码。",
+          "name": "本中枢的名称。一个中枢只连接一台 MQTT 代理。",
+          "advanced_options": "启用并选择“下一步”可设置本中枢的协议版本、客户端标识符、保持活动间隔与传输方式。",
+          "keepalive": "建议该值小于 90 秒。默认为 60 秒。"
         }
       }
     }
@@ -147,20 +193,9 @@
       "init": {
         "title": "MQTT 中枢设置",
         "data": {
+          "entity": "实体设置",
           "host": "主机",
           "port": "端口",
-          "transport": "传输方式",
-          "protocol": "协议版本",
-          "ws_path": "WebSocket 路径",
-          "ws_headers": "WebSocket 请求头（JSON 对象）",
-          "username": "用户名",
-          "password": "密码",
-          "client_id": "Client ID",
-          "ca_cert": "CA 证书（PEM）",
-          "client_cert": "客户端证书（PEM）",
-          "client_key": "客户端私钥（PEM）",
-          "tls_insecure": "跳过证书校验",
-          "tls_version": "TLS 版本",
           "birth_disable": "禁用 Birth 消息",
           "birth_topic": "Birth 主题",
           "birth_payload": "Birth 负载",
@@ -170,7 +205,6 @@
           "discovery": "启用 MQTT 发现",
           "discovery_prefix": "发现前缀",
           "entity_namespace": "实体命名空间",
-          "keepalive": "心跳间隔（秒）",
           "reconnect_backoff_min": "重连最小间隔（秒）",
           "reconnect_backoff_max": "重连最大间隔（秒）",
           "birth_qos": "Birth 服务质量",
@@ -179,23 +213,29 @@
           "will_qos": "Will 服务质量",
           "will_retain": "Will 保留",
           "name": "名称",
-          "entity": "实体设置"
+          "set_ca_cert": "代理证书验证",
+          "certificate": "自定义 CA 证书",
+          "ca_cert_path": "自定义 CA 证书文件路径",
+          "set_client_cert": "使用客户端证书",
+          "client_cert": "上传客户端证书文件",
+          "client_cert_path": "客户端证书文件路径",
+          "client_key": "上传私钥文件",
+          "client_key_path": "私钥文件路径",
+          "client_key_password": "密码",
+          "tls_version": "TLS 版本",
+          "transport": "MQTT 传输",
+          "protocol": "MQTT 协议",
+          "ws_path": "WebSocket 路径",
+          "ws_headers": "JSON 格式的 WebSocket 标头",
+          "username": "用户名",
+          "password": "密码",
+          "client_id": "客户端 ID（留空则随机生成）",
+          "keepalive": "发送保持活动消息之间的时间",
+          "tls_insecure": "忽略代理证书验证"
         },
         "data_description": {
           "host": "MQTT Broker 的主机名或 IP。",
           "port": "Broker 的 TCP 端口。",
-          "transport": "tcp 或 websockets。",
-          "protocol": "3.1、3.1.1 或 5。",
-          "ws_path": "MQTT 端点路径，例如 /mqtt。",
-          "ws_headers": "握手的附加 HTTP 请求头，JSON 对象。",
-          "username": "可选的 Broker 认证用户名。",
-          "password": "可选的 Broker 认证密码。",
-          "client_id": "发送给 Broker 的客户端标识，留空则自动生成。多个中枢共用一台 Broker 时，它们必须各不相同。",
-          "ca_cert": "用于校验 Broker 的根证书。",
-          "client_cert": "双向 TLS 认证使用的证书。",
-          "client_key": "客户端证书对应的私钥。",
-          "tls_insecure": "不校验 Broker 证书。",
-          "tls_version": "指定或自动协商 TLS 版本。",
           "birth_disable": "启用后，该中枢完全不发布在线/离线通告。",
           "birth_topic": "每次连接后接收在线消息的主题；干净关闭时接收离线消息。",
           "birth_payload": "在线消息的负载，留空则使用默认值。",
@@ -205,7 +245,6 @@
           "discovery": "为本中枢启用 MQTT 发现。",
           "discovery_prefix": "发现主题的第一段。",
           "entity_namespace": "追加到本中枢所有实体上的前缀。",
-          "keepalive": "MQTT PINGREQ 心跳间隔秒数。",
           "reconnect_backoff_min": "指数退避重连的首次延迟。",
           "reconnect_backoff_max": "重连退避延迟的上限。",
           "birth_qos": "Birth 消息的服务质量（QoS）。",
@@ -214,7 +253,26 @@
           "will_qos": "Will 消息的服务质量（QoS）。",
           "will_retain": "将 Will 消息保留在 Broker 上，直到被更新的消息替换。",
           "name": "该中枢在 Home Assistant 中显示的名称。",
-          "entity": "在这里管理中枢已经添加的 MQTT 实体，或设置新实体的默认值。"
+          "entity": "在这里管理中枢已经添加的 MQTT 实体，或设置新实体的默认值。",
+          "set_ca_cert": "当已经选择“自定义”时，表示已配置一个自定义 CA 验证证书。选择“自动”进行自动 CA 验证，或上传自定义 CA 证书、或填写它的文件路径，以便允许验证您的 MQTT 代理的证书。",
+          "certificate": "用于验证您的 MQTT 代理证书的自定义 CA 证书文件。改用文件路径时请留空。",
+          "ca_cert_path": "PEM 编码的自定义 CA 证书文件路径，例如 /ssl/mqtt/ca.crt。上传自定义 CA 证书或使用自动代理验证时请留空。",
+          "set_client_cert": "勾选后即启用客户端证书认证。请上传客户端证书与私钥，或填写它们的文件路径。",
+          "client_cert": "用于针对您的 MQTT 代理进行身份验证的客户端证书。",
+          "client_cert_path": "PEM 编码的客户端证书文件路径，例如 /ssl/mqtt/client.crt。上传客户端证书时请留空。",
+          "client_key": "属于您的客户端证书的私钥文件。",
+          "client_key_path": "属于您的客户端证书的 PEM 编码私钥文件路径，例如 /ssl/mqtt/client.key。上传私钥文件时请留空。",
+          "client_key_password": "私钥文件的口令（若已设置）。",
+          "tls_version": "本中枢可以使用的最低 TLS 版本。“自动”表示协商双方支持的最高版本。",
+          "transport": "连接到您的 MQTT 代理时使用的传输方式。",
+          "protocol": "所使用的 MQTT 协议版本。注意，如果您的代理支持版本 5，本中枢会静默切换到该版本。",
+          "ws_path": "连接到您的 MQTT 代理时使用的 WebSocket 路径。",
+          "ws_headers": "通过基于 WebSocket 的连接传递的 WebSocket 标头。",
+          "username": "登录您的 MQTT 代理的用户名。",
+          "password": "登录您的 MQTT 代理的密码。",
+          "client_id": "用于将本中枢辨识为 MQTT 客户端的唯一 ID。建议此项留空。",
+          "keepalive": "建议该值小于 90 秒。默认为 60 秒。",
+          "tls_insecure": "选择忽略您的 MQTT 代理的证书验证。"
         },
         "sections": {
           "birth": {
@@ -982,6 +1040,15 @@
         "vacuum": "吸尘器",
         "valve": "阀门",
         "water_heater": "热水器"
+      }
+    }
+  },
+  "selector": {
+    "set_ca_cert": {
+      "options": {
+        "auto": "自动",
+        "custom": "自定义",
+        "off": "关闭"
       }
     }
   }

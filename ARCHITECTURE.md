@@ -218,8 +218,21 @@ async def async_setup_yaml(
 
 The flow asks for the broker and nothing else first, the way the official MQTT
 integration does.  Three sheets own the connection -- `broker` (name, host, port,
-credentials, and the transport, protocol and WebSocket fields behind *Advanced
-options*), `tls`, and `advanced` (birth, will, discovery, keepalive, backoff).
+credentials, and the client id, keep-alive, protocol, transport and WebSocket rows
+the official form reveals with its *Advanced options* switch), `tls` (the
+validation mode, one upload row and one path row per piece of material, the client
+certificate switch with its password, "ignore validation", minimum TLS version),
+and `advanced` (birth, will, discovery, namespace, backoff).  A fourth sheet,
+`broker_options`, re-presents the six advanced rows for one look-over, and it is
+walked only when that switch was answered yes; the rows themselves stay owned by
+`broker`, so the extra sheet cannot clear what another sheet collected.
+
+Every submission is folded against the sheet that answers it
+(`_fold_submission`): a form tolerates the rows of the other sheets as carriers so
+a payload replayed onto it survives validation, but only the rows it owns reach the
+draft.  The certificate rows of one submission are folded into the stored PEM text
+by `certificate_answers`, which also decides which row a refusal belongs to;
+`certificate_errors` then judges the structure of what that fold produced.
 Saving the entry lands on `entity_list`, the manage screen of the hub: one row per
 entity the hub already carries plus *Add an entity*, and the answer picks the next
 step.  Adding goes through `entity_type` (a platform picker over the platforms of

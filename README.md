@@ -87,14 +87,22 @@ Settings → Devices & Services → Add Integration → **Multi MQTT**. The firs
 form asks for the broker and nothing else, the way the official MQTT
 integration does:
 
-1. **Broker** — hub name, host, port, and (as broker settings) the username,
-   password and client id. Transport, protocol version and the WebSocket
-   options sit on the same form behind **Advanced options**, so a plain TCP
-   broker needs no second look.
-2. **TLS** — CA certificate, client certificate and key (PEM text), TLS
-   version, optional "accept invalid certificate".
-3. **Advanced** — keepalive, birth/will messages, discovery on/off and prefix,
-   entity namespace, reconnect backoff limits.
+1. **Broker** — hub name, host, port and the username / password, exactly the
+   rows the official **Configure MQTT broker** form shows in the open. The rows
+   officially hidden behind **Advanced options** (client id, keep-alive, protocol
+   version, transport and the two WebSocket rows) sit on the same form, revealed
+   by that same switch; plain TCP needs no second look.
+2. **Broker certificate** — how the certificate of the broker is validated
+   (off / auto / custom), a custom CA as an uploaded file, a pasted PEM or a file
+   path, an optional client certificate and key with its password, "ignore
+   validation" and the minimum TLS version. The labels and the order follow the
+   official form.
+3. **Advanced broker options** *(only after **Advanced options** was checked)* —
+   the same six rows again, so what was typed on the first form can be looked
+   over on a screen of its own. Skipping it changes nothing: every row has the
+   default the official integration uses (protocol 5, TCP, 60 s, ``/``, ``{}``).
+4. **Birth, Will and discovery** — birth/will messages, discovery on/off and
+   prefix, entity namespace, reconnect backoff limits.
 
 A connection problem on submit returns you to the sheet that owns the faulty
 field. Saving the hub lands on **Manage entities**, where a new entity is added
@@ -104,8 +112,16 @@ the state/command topics of the platform, with everything optional behind a
 **Show optional settings** switch. The wizard never asks for a field the YAML
 schema does not know.
 
+Every certificate row is validated where it was answered: an unreadable path is
+reported on the path row, a text that is not a certificate on the row that
+carried it, and a client pair that is missing its half on the missing half —
+none of them moved to another sheet. ``ca_cert: auto`` really verifies against the system roots, a
+custom CA only against that file, and the private-key password is handed to
+OpenSSL on the same sheet.
+
 Everything the wizard did not ask for stays editable under **Configure** on the
-hub's entry, where the same groups reappear, along with **Entity settings**.
+hub's entry, where the same groups reappear, certificate rows included, along
+with **Entity settings**.
 
 The hub entry offers **Configure** (options: the same fields as the Advanced
 sheet), **Reconfigure** (broker/address changes) and a **Re-authenticate**

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 DOMAIN: Final = "multi_mqtt"
-VERSION: Final = "0.1.4"
+VERSION: Final = "0.1.5"
 
 #: The entity platforms a hub config entry sets up.  ``device_automation`` and
 #: ``tag`` are not entity platforms and are wired up by the integration setup
@@ -52,6 +52,10 @@ CONF_PROTOCOL: Final = "protocol"
 CONF_TRANSPORT: Final = "transport"
 CONF_WS_PATH: Final = "ws_path"
 CONF_WS_HEADERS: Final = "ws_headers"
+
+# 中文：WebSocket 那两行的默认值与官方一致：路径 ``/``、标头一个 JSON 对象。
+DEFAULT_WS_PATH: Final = "/"
+DEFAULT_WS_HEADERS: Final = "{}"
 CONF_NAME: Final = "name"
 
 CONF_TLS_INSECURE: Final = "tls_insecure"
@@ -59,6 +63,58 @@ CONF_TLS_VERSION: Final = "tls_version"
 CONF_CA_CERT: Final = "ca_cert"
 CONF_CLIENT_CERT: Final = "client_cert"
 CONF_CLIENT_KEY: Final = "client_key"
+
+# 中文：证书那一段表单行的键名，与官方「设置代理」里那一段一一对应。两个开关同名
+# （``set_ca_cert`` / ``set_client_cert``）；CA 的上传框官方就叫 ``certificate``，存起来
+# 叫 ``ca_cert``，客户端证书与私钥两处同名。每份材料在界面上给两行：一个上传框和一条
+# 「或者写文件路径」的行，两行的答案折进同一个键，上传的那份优先；键里最终存的是一段
+# PEM 文本（见 ``certs.certificate_text``），路径读不出来就当场报错，不会悄悄退回
+# 「不验证」。``client_key_password`` 是私钥口令（官方 ``keyfile_password``）。
+# 中文：证书那一屏上还有一行不放心的余量：它不是配置项，只是同一次提交里两个校验环节
+# 之间的一条便签，用来记住「CA 那份材料是从哪一行交上来的」，好让「这不是证书」这句错
+# 话报在用户真正填过的那一格上。它和开关、路径行一样只属于表单（见 FORM_ONLY_KEYS）。
+CONF_CA_CERT_ROW: Final = "_ca_cert_row"
+CONF_SET_CA_CERT: Final = "set_ca_cert"
+CONF_SET_CLIENT_CERT: Final = "set_client_cert"
+CONF_CA_CERT_UPLOAD: Final = "certificate"
+CONF_CA_CERT_PATH: Final = "ca_cert_path"
+CONF_CLIENT_CERT_PATH: Final = "client_cert_path"
+CONF_CLIENT_KEY_PATH: Final = "client_key_path"
+CONF_CLIENT_KEY_PASSWORD: Final = "client_key_password"
+
+# 中文：证书验证的三种方式，与官方集成的下拉框一一对应（关闭 / 自动 / 自定义）。
+# ``off`` 是默认值：不验证，等于以前留空的 ``ca_cert``。
+CA_CERT_OFF: Final = "off"
+CA_CERT_AUTO: Final = "auto"
+CA_CERT_CUSTOM: Final = "custom"
+CA_CERT_MODES: Final = [CA_CERT_OFF, CA_CERT_AUTO, CA_CERT_CUSTOM]
+
+# 中文：只用于表单自身的行：两个开关、三条路径行与私钥口令。开关决定表单露出哪几行，
+# 路径行只是材料的另一种给法，它们都不是条目的内容：重新渲染时由条目里的材料反推（见
+# ``config_flow._ca_mode_of`` 与 ``_path_of``），提交之后就停在这儿，不再往下传。
+FORM_ONLY_KEYS: frozenset[str] = frozenset(
+    {
+        CONF_CA_CERT_ROW,
+        CONF_SET_CA_CERT,
+        CONF_SET_CLIENT_CERT,
+        CONF_CA_CERT_PATH,
+        CONF_CLIENT_CERT_PATH,
+        CONF_CLIENT_KEY_PATH,
+        CONF_CLIENT_KEY_PASSWORD,
+    }
+)
+
+# 中文：证书材料（三段 PEM 与私钥口令）是连接的一部分，和代理地址一起存在条目的
+# ``data`` 里：``options`` 装的是「不动地址也能改」的那些开关，而换一份证书必然要重新
+# 测一次连接——改证书就是改连接。
+CERTIFICATE_KEYS: frozenset[str] = frozenset(
+    {
+        CONF_CA_CERT,
+        CONF_CLIENT_CERT,
+        CONF_CLIENT_KEY,
+        CONF_CLIENT_KEY_PASSWORD,
+    }
+)
 
 CONF_BIRTH: Final = "birth"
 CONF_BIRTH_DISABLE: Final = "birth_disable"

@@ -14,12 +14,79 @@ import ssl
 import stat
 import tempfile
 from dataclasses import dataclass
+from typing import Any
 
 from homeassistant.exceptions import HomeAssistantError
 
 CONF_CA_CERT = "ca_cert"
 CONF_CLIENT_CERT = "client_cert"
 CONF_CLIENT_KEY = "client_key"
+
+#: 中文：``ca_cert`` 的两种特殊取值，与官方表单里那两个选择一一对应：``auto`` 表示
+#: 「自动验证」，用系统自带的根证书；``custom`` 表示用户打算给一个自定义 CA，但文本还
+#: 没落地（表单会把它报出来）。这两个值都不是证书，所以 :func:`is_certificate_marker`
+#: 说得出哪些值不需要当 PEM 看。
+CA_CERT_NONE = "off"
+CA_CERT_AUTO = "auto"
+CA_CERT_CUSTOM = "custom"
+
+#: 中文：路径行的答案不是证书文本，而是一条文件名。配置里存的就是这么一条字符串（和
+#: 官方一样允许 ``/ssl/mqtt/ca.crt`` 这样的路径），校验和落地由这里负责：文件不存在或
+#: 读不出内容都会立刻报错，而不是等到连接时才失败。
+_PATH_MARKERS = (".pem", ".crt", ".key", ".cer", ".ca", ".cert")
+
+
+def is_certificate_marker(value: str) -> bool:
+    """Return True when *value* is one of the special CA answers, not a PEM."""
+    return value in (CA_CERT_NONE, CA_CERT_AUTO, CA_CERT_CUSTOM)
+
+
+def certificate_text(value: Any) -> str:
+    """Return the PEM blob *value* stands for, reading a path if it names one.
+
+    中文：证书在配置里可以有三副面孔：一段内联 PEM（YAML 里直接写）、一个上传框读出来
+    的文本（``config_flow._uploaded_text`` 负责），或者一条文件路径（表单里的
+    ``*_path`` 行，或 YAML 里写 ``ca_cert: /ssl/mqtt/ca.crt``）。这里把后两种折成第一
+    种，客户端和校验就只需要认一种。特殊标记（``auto`` / ``custom``）原样返回。
+    """
+    if value is None:
+        return ""
+    text = str(value)
+    if not text:
+        return text
+    # 中文：两个标记只在它们不像一条路径时才原样留着。服务器上确实可能有一个就叫
+    # ``/ssl/auto`` 或 ``certs/off.crt`` 的文件，那条答案是一条路径，不是一个选择：先按
+    # 路径读成文本，读不出来再报错，别让一个标记的名字把一份真的证书藏起来。
+    if is_certificate_marker(text) and not _looks_like_path(text):
+        return text
+    if _looks_like_path(text):
+        try:
+            with open(text, encoding="utf-8") as handle:
+                return handle.read()
+        except OSError as err:
+            raise ValueError(f"cannot read certificate file {text}: {err}") from err
+    return text
+
+
+def looks_like_path(value: str) -> bool:
+    """Return True when *value* reads as a file name rather than a PEM blob."""
+    return _looks_like_path(value)
+
+
+def _looks_like_path(value: str) -> bool:
+    """Return True when *value* is a plausible path to a certificate file.
+
+    A PEM blob always carries a delimiter and a line break; a path never does,
+    so the two forms cannot be confused however the operator wrote them down.
+    """
+    if not value or "\n" in value or len(value) > 1024:
+        return False
+    if "-----BEGIN" in value:
+        # 中文：内联的 PEM 也可能带斜杠，所以先认证书标记。
+        return False
+    if value.startswith(("~", "/", os.sep)) or os.sep in value:
+        return True
+    return value.lower().endswith(_PATH_MARKERS)
 
 
 def _is_pem(text: str, marker: str) -> bool:
@@ -40,6 +107,11 @@ def validate_ca_certificate(text: str) -> None:
     """
     if not text.strip():
         raise ValueError("empty certificate")
+    # 中文：路径先读成文本；``off`` 根本不会走到校验（调用方在那之前就返回了），
+    # ``auto`` / ``custom`` 是标记，不是要拿去给 OpenSSL 看的证书。一条指向文件的路径
+    # 长得再像标记也算路径。
+    if looks_like_path(text) or is_certificate_marker(text):
+        text = certificate_text(text)
     if not _is_pem(text, "BEGIN CERTIFICATE"):
         raise ValueError("not a PEM certificate")
     fd, path = tempfile.mkstemp(prefix="mm_ca_")
@@ -67,6 +139,8 @@ def validate_client_certificate_pair(cert_text: str, key_text: str) -> None:
     """
     if not cert_text.strip() or not key_text.strip():
         raise ValueError("empty certificate or key")
+    cert_text = certificate_text(cert_text)
+    key_text = certificate_text(key_text)
     if not _is_pem(cert_text, "BEGIN CERTIFICATE"):
         raise ValueError("client certificate is not PEM")
     looks_like_key = (
@@ -122,6 +196,14 @@ class CertificateBundle:
             raise CertificateError(f"unknown certificate kind {kind!r}")
         if not text.strip():
             raise CertificateError(f"empty {kind} certificate material")
+        # 中文：路径折成文本再落地，paho 始终只看到一个临时文件名；CA 那一行的
+        # ``auto`` / ``off`` 由 :meth:`MqttClient._configure_tls` 处理，到不了这里。一条
+        # 叫 ``auto.pem`` 的路径仍然是路径。
+        if looks_like_path(text):
+            try:
+                text = certificate_text(text)
+            except ValueError as err:
+                raise CertificateError(str(err)) from err
         if kind in ("ca", "cert") and not _is_pem(text, "BEGIN CERTIFICATE"):
             raise CertificateError(f"{kind} material is not a PEM certificate")
         if kind == "key" and not _looks_like_private_key(text):
@@ -154,9 +236,14 @@ class CertificateBundle:
             ("key", CONF_CLIENT_KEY),
         ):
             value = config.get(key)
-            if value:
-                bundle.add(kind, str(value))
-                added = True
+            if not value or (
+                kind == "ca"
+                and not looks_like_path(str(value))
+                and is_certificate_marker(str(value))
+            ):
+                continue
+            bundle.add(kind, str(value))
+            added = True
         if not added:
             bundle.close()
             return None

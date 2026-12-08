@@ -31,7 +31,13 @@ import paho.mqtt.client as mqtt
 from homeassistant.core import callback
 from homeassistant.helpers.event import async_call_later
 
-from .certs import CertificateBundle, CertificateError
+from .certs import (
+    CA_CERT_AUTO,
+    CA_CERT_CUSTOM,
+    CA_CERT_NONE,
+    CertificateBundle,
+    CertificateError,
+)
 from .const import (
     CONF_BIRTH,
     CONF_BIRTH_DISABLE,
@@ -41,6 +47,7 @@ from .const import (
     CONF_BIRTH_RETAIN,
     CONF_BIRTH_TOPIC,
     CONF_CLIENT_ID,
+    CONF_CLIENT_KEY_PASSWORD,
     CONF_KEEPALIVE,
     CONF_PASSWORD,
     CONF_PROTOCOL,
@@ -67,6 +74,7 @@ from .const import (
     DEFAULT_RECONNECT_BACKOFF_MAX,
     DEFAULT_RECONNECT_BACKOFF_MIN,
     DEFAULT_TRANSPORT,
+    DEFAULT_WS_PATH,
     PROTOCOL_5,
     PROTOCOL_31,
     PROTOCOL_311,
@@ -104,6 +112,35 @@ _DEBUG_PAHO = bool(os.environ.get("MULTI_MQTT_DEBUG"))
 #: :func:`_getaddrinfo`, the resolver of :data:`PAHO_SOCKET_NAMESPACE`.  A test
 #: whose broker listens on one address family only installs a hook here.
 GETADDRINFO_OVERRIDE: Callable[..., Any] | None = None
+
+
+def _ca_mode(ca: str) -> str:
+    """Return the validation mode *ca* asks for (an empty *ca* means no CA at all).
+
+    中文：``ca_cert`` 的三种答案与官方下拉框一一对应：``auto`` 用系统根证书，
+    一段 PEM（表单上选了「自定义」）就是自定义 CA，空串或 ``off`` 就是不验证。
+    """
+    if ca == CA_CERT_AUTO:
+        return CA_CERT_AUTO
+    if ca and ca not in (CA_CERT_NONE, CA_CERT_CUSTOM):
+        return CA_CERT_CUSTOM
+    return CA_CERT_NONE
+
+
+def _key_password(password: str | None) -> Callable[[], bytes] | None:
+    """Return the callback OpenSSL calls to fetch the private-key password.
+
+    中文：``ssl`` 要的是一个返回口令字节的回调（也可以直接给字符串）。口令为空返回
+    ``None``，也就是不设口令；用回调而不用字符串，口令不会出现在异常的回溯里。
+    """
+    if not password:
+        return None
+    encoded = password.encode()
+
+    def _callback() -> bytes:
+        return encoded
+
+    return _callback
 
 
 def _getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
@@ -2449,7 +2486,9 @@ class MqttClient:
             # module fails with its own error instead of an ``ImportError``.
             _require_websockets()
             client.ws_set_options(
-                path=str(self._config.get(CONF_WS_PATH) or "/mqtt"),
+                # 中文：路径的默认与官方一致（官方 ``DEFAULT_WS_PATH`` 就是 ``/``）；
+                # 只把空串与没答的换成默认，别把用户真的填过的东西吃掉。
+                path=str(self._config.get(CONF_WS_PATH) or DEFAULT_WS_PATH),
                 headers=self._websocket_headers(),
             )
         return client
@@ -2479,23 +2518,36 @@ class MqttClient:
         return dict(pairs)
 
     def _configure_tls(self, client: mqtt.Client) -> None:
-        """Configure TLS on *client* when certificates or insecure are set."""
-        ca = self._config.get("ca_cert")
+        """Configure TLS on *client* for the three validation modes.
+
+        中文：``ca_cert`` 与官方那三项一一对应：留空（或 ``off``）就是不验证；
+        ``auto`` 用系统自带的根证书并验证；一段自定义 CA 就用它并验证。两种验证
+        都不给「忽略证书验证」留后门——只有那一行单独打开时才不验证。私钥口令
+        （``client_key_password``）在这一屏就生效，口令不对直接报错。
+        """
+        ca = str(self._config.get("ca_cert") or "")
         cert = self._config.get("client_cert")
         key = self._config.get("client_key")
+        key_password = str(self._config.get(CONF_CLIENT_KEY_PASSWORD) or "") or None
         insecure = bool(self._config.get(CONF_TLS_INSECURE, False))
         tls_version = self._config.get(CONF_TLS_VERSION)
-        if not (ca or cert or key) and not insecure and not tls_version:
+        mode = _ca_mode(ca)
+        if (
+            mode == CA_CERT_NONE
+            and not (cert or key)
+            and not insecure
+            and not tls_version
+        ):
             return
         ca_file = None
         cert_file = None
         key_file = None
-        if ca or cert or key:
+        if mode == CA_CERT_CUSTOM or cert or key:
             certs = CertificateBundle()
             self._certs = certs
             try:
-                if ca:
-                    certs.add("ca", str(ca))
+                if mode == CA_CERT_CUSTOM:
+                    certs.add("ca", ca)
                     ca_file = certs.ca_file
                 if cert:
                     certs.add("cert", str(cert))
@@ -2513,18 +2565,45 @@ class MqttClient:
         context = ssl.SSLContext(protocol)
         if ca_file:
             context.load_verify_locations(cafile=ca_file)
-        else:
-            context.load_default_certs()
+        elif mode == CA_CERT_AUTO:
+            # 中文：「自动」验证用系统根证书：CA 目录里有就用目录，否则取系统那一份。
+            capath = os.environ.get("SSL_CERT_DIR") or None
+            cafile = os.environ.get("SSL_CERT_FILE") or None
+            if capath or cafile:
+                context.load_verify_locations(cafile=cafile, capath=capath)
+            else:
+                context.load_default_certs()
         if cert_file:
-            context.load_cert_chain(certfile=cert_file, keyfile=key_file)
+            try:
+                context.load_cert_chain(
+                    certfile=cert_file,
+                    keyfile=key_file,
+                    password=_key_password(key_password),
+                )
+            except OSError as err:
+                # 中文：口令不对、私钥不是 PEM、证书与私钥不配对都到这儿来。一条
+                # ``MqttTLSLError`` 让向导把问题报在证书那一屏，而不是让人对着一句
+                # ``bad decrypt`` 猜是哪儿错了。口令本身不出现在消息里。
+                raise MqttTLSLError(
+                    "the client certificate or its private key could not be loaded"
+                ) from err
         if insecure:
+            # 中文：那一行单独打开就是不验证主机名也不验证证书链。
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+        elif mode == CA_CERT_NONE:
+            # 中文：没有 CA（选了「关闭」或只给客户端证书）时沿用官方行为：不验证。
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
         else:
             context.check_hostname = True
             context.verify_mode = ssl.CERT_REQUIRED
         client.tls_set_context(context)
-        client.tls_insecure_set(insecure)
+        if context.check_hostname:
+            # 中文：tls_set_context 会拿 context.check_hostname 反填内部那份「不验
+            # 证」标记，而这里新建的 context 默认不验证主机名。要验证时把刚配好的设
+            # 置再交一次，否则选「自动」或给了 CA 也会悄悄退回不验证。
+            client.tls_insecure_set(False)
 
     def _client_id(self) -> str:
         """Return the client id for this hub."""
